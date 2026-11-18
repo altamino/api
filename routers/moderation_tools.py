@@ -1,20 +1,21 @@
+from datetime import datetime
+from time import time as timestamp
+from uuid import uuid4
+
+from fastapi import APIRouter, Request
+
+from helpers.database.models import MH_Item, ModelFabric
+from helpers.database.mongo import Database
+from helpers.decorators.validauth import validauth_required
 from helpers.functions import (
     calculate_page_tokens,
     parse_page_token,
 )
 from helpers.i18n import i18n
-from time import time as timestamp
-
-from fastapi import APIRouter, Request
 from helpers.processors.session import SessionProcessor
-from helpers.database.mongo import Database
-from helpers.database.models import ModelFabric, MH_Item
-from helpers.decorators.validauth import validauth_required
 from helpers.routers.cachable import CachableRoute
-from objects import Base, Errors, ModHistory, User, Blog, Chat
+from objects import Base, Blog, Chat, Errors, ModHistory, User
 from objects.types import UserRole
-from datetime import datetime
-from uuid import uuid4
 
 moderation_tools = APIRouter()
 moderation_tools.route_class = CachableRoute
@@ -116,7 +117,7 @@ async def moderation_history(
 
     table = db.get(f"x{ndcId}", "ModerationHistory")
 
-    if objectId and objectType:
+    if isinstance(objectId, str) and isinstance(objectType, int):
         query = {"objectId": objectId, "objectType": objectType}
     else:
         query = {}

@@ -7,6 +7,8 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
+from orjson import loads as orjson_decode
+from pyotp import TOTP
 
 from helpers.aquarium import Aether, Blake, Ferret
 from helpers.config import Config
@@ -22,7 +24,6 @@ from helpers.processors.push import PushProcessor
 from helpers.processors.session import SessionProcessor
 from helpers.routers.cachable import CachableRoute
 from objects import Base, Errors, User
-from pyotp import TOTP
 
 logregin = APIRouter()
 logregin.route_class = CachableRoute
@@ -46,6 +47,10 @@ async def verifyPassword(request: Request):
     uid = request.state.session.get("uid")
     try:
         data = await request.json()
+
+        if len(data["secret"]) <= 10:
+            return Errors.WeakPassword(timestamp() - t1, lang=request.state.lang)
+
         secret = Blake(
             data=data["secret"],
             key=Config.PASSWORD_SALT,
@@ -73,6 +78,10 @@ async def changePassword(request: Request):
     uid = request.state.session.get("uid")
     try:
         data = await request.json()
+
+        if len(data["updateSecret"]) <= 10:
+            return Errors.WeakPassword(timestamp() - t1, lang=request.state.lang)
+
         oldSecret = Blake(
             data=data["secret"],
             key=Config.PASSWORD_SALT,
@@ -85,8 +94,13 @@ async def changePassword(request: Request):
             digest_size=64,
         ).hash
         code = validationContext["data"]["code"]
-        email = validationContext["identity"]
+        email = validationContext["identity"].lower()
         deviceId = data["deviceID"]
+
+        if not all(
+            isinstance(v, str) for v in [code, email, deviceId, oldSecret, updateSecret]
+        ):
+            raise Exception("Somebody tried to attack NOSQL!")
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
@@ -105,7 +119,6 @@ async def changePassword(request: Request):
     ):
         db.close()
         return Errors.InvalidVerificationCode(timestamp() - t1, lang=request.state.lang)
-    await codes.delete_one({"deviceId": deviceId, "email": email})
 
     table = db.get(table="Users")
     row = await table.find_one({"email": email, "passwordHash": oldSecret})
@@ -117,7 +130,13 @@ async def changePassword(request: Request):
         db.close()
         return Errors.SUS(timestamp() - t1, lang=request.state.lang)
 
-    table.update_one({"email": email}, {"$set": {"passwordHash": updateSecret}})
+    await table.update_one(
+        {"id": uid, "email": email, "passwordHash": oldSecret},
+        {"$set": {"passwordHash": updateSecret}},
+    )
+    await codes.delete_one({"deviceId": deviceId, "email": email})
+    await SessionProcessor.EndAllByUser(uid)
+
     db.close()
     return Base.Answer(
         {},
@@ -137,7 +156,7 @@ async def requestCode(request: Request):
     t1 = timestamp()
     try:
         data = await request.json()
-        reciever = data["identity"]
+        reciever = data["identity"].lower()
         if (
             (not DeviceProcessor.Validate(data["deviceID"]))
             or (data["deviceID"] != request.headers["NDCDEVICEID"])
@@ -175,7 +194,7 @@ async def requestCode(request: Request):
 
     db = await Database().init()
     table = db.get(table="VerificationCodes")
-    code_req = {"$or": [{"deviceId": data["deviceID"]}, {"email": reciever}]}
+    code_req = {"$and": [{"deviceId": data["deviceID"]}, {"email": reciever}]}
     row = await table.find_one(code_req)
     uniqueCode, captchaAnswer = None, None
     if row is not None:
@@ -257,22 +276,21 @@ async def check_code(request: Request):
     t1 = timestamp()
 
     try:
+        email = data["validationContext"]["identity"].lower()
+
         if (
             (not DeviceProcessor.Validate(data["deviceID"]))
             or (data["deviceID"] != request.headers["NDCDEVICEID"])
-            or (
-                not await EmailProcessor.Validate(data["validationContext"]["identity"])
-            )
+            or (not await EmailProcessor.Validate(email))
             or (
                 data["validationContext"]["type"] != 1
                 or len(data["validationContext"]["data"]["code"]) != 6
             )
         ):
             raise Exception()
+
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
-
-    email = data["validationContext"]["identity"]
 
     if not Config.ENABLE_EMAIL:
         return Base.Answer(
@@ -289,6 +307,8 @@ async def check_code(request: Request):
         return Errors.UnverifiedEmail(timestamp() - t1, lang=request.state.lang)
     if str(data["validationContext"]["data"]["code"]) != str(row["captchaAnswer"]):
         return Errors.InvalidVerificationCode(timestamp() - t1, lang=request.state.lang)
+    if int(timestamp()) - row["timestamp"] >= 5 * 60:
+        return Errors.ExpiredVerificationCode(timestamp() - t1, lang=request.state.lang)
 
     print(
         await table.update_many(
@@ -337,12 +357,13 @@ async def register(request: Request):
     t1 = timestamp()
 
     try:
-        email = data.get("email") or data.get("identity")
+        email = (data.get("email") or data.get("identity")).lower()
         if (
             (not DeviceProcessor.Validate(data["deviceID"]))
             or (data["deviceID"] != request.headers["NDCDEVICEID"])
             or (not await EmailProcessor.Validate(email))
             or (data["secret"][:2] != "0 " or data["nickname"].strip() in [None, ""])
+            or len(data["nickname"].strip()) > 50
         ):
             raise Exception()
 
@@ -392,6 +413,9 @@ async def register(request: Request):
         return Errors.EmailWasTaken(timestamp() - t1, lang=request.state.lang)
 
     uid = str(uuid4())
+
+    if len(data["secret"]) <= 10:
+        return Errors.WeakPassword(timestamp() - t1, lang=request.state.lang)
 
     passwordHash = Blake(
         data=data["secret"],
@@ -443,7 +467,7 @@ async def register_check(request: Request):
         ):
             raise Exception()
 
-        email = data.get("email") or data.get("identity")
+        email = (data.get("email") or data.get("identity")).lower()
         if email:
             if not await EmailProcessor.Validate(email):
                 raise Exception("Invalid email")
@@ -468,11 +492,12 @@ async def register_check(request: Request):
 async def login(request: Request):
     t1 = timestamp()
     data = await request.json()
+    email = data.get("email", "").lower()
 
-    if data.get("email") is None or data.get("secret") is None:
+    if not email or data.get("secret") is None:
         return Errors.InvalidLogin(timestamp() - t1, lang=request.state.lang)
 
-    if not await EmailProcessor.Validate(data["email"]):
+    if not await EmailProcessor.Validate(email):
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
     secretSplitted = data["secret"].split()
@@ -487,7 +512,7 @@ async def login(request: Request):
         row = await table.find_one(
             {
                 "passwordHash": passwordHash,
-                "email": {"$regex": f"^{re.escape(data['email'])}$", "$options": "i"},
+                "email": {"$regex": f"^{re.escape(email)}$", "$options": "i"},
             }
         )
 
@@ -520,8 +545,7 @@ async def login(request: Request):
                     "auid": row["id"],
                     "account": User.OwnSensetiveProfile(row),
                     "userProfile": User.OwnNonSensetiveProfile(additionalRow | row),
-                    "secondSecret": f"54 {Ferret.encrypt(ferrets_meal).decode()}",
-                    "secret": f"31 {row['id']} {ip} {Ferret.encrypt(passwordHash).decode()} {tmstmp} {31 * tmstmp}",
+                    "secret": f"54 {Ferret.encrypt(ferrets_meal).decode()}",
                     "sid": await SessionProcessor.Make(
                         row["id"], ip, data["clientType"]
                     ),
@@ -531,7 +555,9 @@ async def login(request: Request):
     # [NOTE]: future login system
     elif prefix == "54":
         junk = secretSplitted[1]
-        data = Ferret.decrypt(junk.encode() if isinstance(junk, str) else junk)
+        data = orjson_decode(
+            Ferret.decrypt(junk.encode() if isinstance(junk, str) else junk)
+        )
 
         db = await Database().init()
         table = db.get(table="Users")
@@ -544,6 +570,8 @@ async def login(request: Request):
         if row.get("status", 0) == 9:
             db.close()
             return Errors.UserBanned(timestamp() - t1, lang=request.state.lang)
+        if int(timestamp()) - data["t"] > 90 * 60 * 60:
+            return Errors.ExpiredSession(timestamp() - t1, lang=request.state.lang)
 
         table = db.get(database="x0", table="Users")
         additionalRow = await table.find_one({"id": row["id"]})

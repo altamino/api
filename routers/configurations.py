@@ -1,15 +1,16 @@
+from json import dumps
+from time import time as timestamp
 from typing import Union
 from uuid import uuid4
-from time import time as timestamp
-from helpers.functions import calculate_page_tokens, parse_page_token
+
 from fastapi import APIRouter, Request
 
+from helpers.config import Config
 from helpers.database.mongo import Database
 from helpers.decorators.validauth import validauth_required
-from helpers.config import Config
+from helpers.functions import calculate_page_tokens, parse_page_token
 from helpers.routers.cachable import CachableRoute
-from objects import Base, Errors, Communities
-from json import dumps
+from objects import Base, Communities, Errors
 
 configurations = APIRouter()
 configurations.route_class = CachableRoute

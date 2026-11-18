@@ -4,6 +4,7 @@ from uuid import UUID
 
 from helpers.aquarium import Aether
 from helpers.config import Config
+from helpers.functions import get_ip
 from helpers.processors.cache import CacheProcessor
 from objects import Errors
 
@@ -30,24 +31,22 @@ def turtlelimiter(
 
             request = kwargs.get("request")
 
-            # if there is no valid session, just skipping it
-            # since it probably requires authentication and
-            # there is validauth_required decorator
+            # if there is no valid session,
+            # we can limit user using deviceid + ip
             if not request.state.session.get(
                 "validsession"
             ) or not request.state.session.get("uid"):
-                return await func(*args, **kwargs)
-
-            uid = request.state.session["uid"]
-            # [WARN]: it should be like this, make it properly
-            # i just dont have much time left to code this
-            # ill fully back in november           -shader
-            if uid == "80b66fa4-349c-4976-8b48-5b30bc48d1dc":
-                return await func(*args, **kwargs)
-
-            # we are rate limiting by user id since ip-based rate limiting
-            # is easily can be bypassed using a VPN or proxy
-            uid = UUID(uid).hex
+                uid = "{deviceId}:{ip}".format(
+                    deviceId=request.headers.get("NDCDEVICEID", "UNDEFINED"),
+                    ip=get_ip(request),
+                )
+                # [warn]: bypass for testing
+                # return await func(*args, **kwargs)
+            else:
+                # we are rate limiting by user id since ip-based rate limiting
+                # is easily can be bypassed using a VPN or proxy
+                uid = request.state.session["uid"]
+                uid = UUID(uid).hex
 
             # for multi rate limiting
             inspector = Aether.encode(
@@ -76,7 +75,7 @@ def turtlelimiter(
                 inspector, prefix="turtlelimiter:", expiring_after=cooldown
             )
 
-            # Bypass for testing
+            # [warn]: bypass for testing
             # return await func(*args, **kwargs)
 
             return Errors.VerificationRequired(

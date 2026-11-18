@@ -1,6 +1,6 @@
-from helpers.chat_preferences import parse_thread_ids, recent_rows, set_pin
 import asyncio
 from base64 import b64decode
+from datetime import UTC, datetime
 from random import choice
 from re import escape as regex_escape
 from string import ascii_letters, digits
@@ -11,36 +11,35 @@ from boto3 import resource
 from fastapi import APIRouter, Request
 from pymongo import DESCENDING
 
-from helpers.database.redis import get as get_redis
-from helpers.adminWS import send_ws_message as send_admin_ws
+from helpers import coin_ledger
 from helpers.adminWS import ApiBroadcastType
+from helpers.adminWS import send_ws_message as send_admin_ws
+from helpers.chat_preferences import parse_thread_ids, recent_rows, set_pin
 from helpers.config import Config
+from helpers.constraint_decorator import not_banned
 from helpers.database.models import Community, ModelFabric
 from helpers.database.mongo import Database
-from helpers import coin_ledger
-from helpers.tipping_limiter import check_and_increment_tipping_limit
+from helpers.database.redis import get as get_redis
 from helpers.decorators.bbnonsfw import bbnonsfw_manual_check
-from helpers.decorators.turtlelimit import TurtleTime, turtlelimiter
 from helpers.decorators.strikecheck import strike_check
+from helpers.decorators.turtlelimit import TurtleTime, turtlelimiter
+from helpers.fan_access import can_use_fans_chat
 from helpers.functions import (
     audio_length,
     calculate_page_tokens,
     detect_file_ext,
     is_app_link,
     is_hex_str,
-    is_valid_uuid4,
     parse_page_token,
 )
 from helpers.imageTools import ImageTools
 from helpers.processors.push import PushProcessor
 from helpers.routers.cachable import CachableRoute
+from helpers.tipping_limiter import check_and_increment_tipping_limit
 from objects import Base, Chat, Errors, Push, User
-from objects.types import ChatType, UserRole, ChatAlertOptions
+from objects.types import ChatAlertOptions, ChatType, UserRole
 from objects.types.store import StoreItemType
 from services.store import StoreService
-from helpers.constraint_decorator import not_banned
-
-from datetime import UTC, datetime
 
 chats = APIRouter()
 chats.route_class = CachableRoute
@@ -342,9 +341,12 @@ async def get_chat_info(chatId: str, request: Request, ndcId: int = 0):
         return Errors.InvalidSession()
 
     trigger_uid = request.state.session.get("uid")
+    thread = await Chat.Info(chatId, trigger_uid=trigger_uid, ndcId=ndcId)
+    if thread["type"] != 2 and thread["membershipStatus"] == 0:
+        return Errors.NotEnoughRights()
 
     return Base.Answer(
-        {"thread": await Chat.Info(chatId, trigger_uid=trigger_uid, ndcId=ndcId)},
+        {"thread": thread},
         spent_time=timestamp() - t1,
     )
 
@@ -997,7 +999,15 @@ async def get_chat_messages(
     start = parse_page_token(pageToken, 0)
 
     db = await Database().init()
-    from helpers.fan_access import can_use_fans_chat
+
+    chat_info = await db.get(f"x{ndcId}", "Chats").find_one({"id": chatId})
+    trigger_uid = request.state.session.get("uid")
+
+    if (
+        trigger_uid not in chat_info.get("memberList", [])
+        and chat_info.get("chatType", 0) != 2
+    ):
+        return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
     if not await can_use_fans_chat(
         db,
@@ -1153,7 +1163,6 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
     if trigger_uid not in chat_info["memberList"]:
         db.close()
         return Errors.UserNotJoined(timestamp() - t1, lang=request.state.lang)
-    from helpers.fan_access import can_use_fans_chat
 
     if not await can_use_fans_chat(db, ndcId, chat_info, trigger_uid):
         db.close()
@@ -1289,7 +1298,7 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
             extensions.update({"sticker": sticker})
             data["mediaType"] = 113
             mediaLink = sticker["icon"]
-        """        
+        """
         else:
             print("invalid stickerId:", data["stickerId"])
             return Errors.InvalidRequest(
@@ -1638,12 +1647,6 @@ async def edit_message(request: Request, chatId: str, messageId: str, ndcId: int
     return answer
 
 
-# update message
-# POST /g/s/chat/thread/434cd5b4-a984-42c4-8375-46c1c6e0803d/message/3c10a84c-c9af-4ab1-84fe-ea0c8d5f2f0f
-
-# to reduce complexity it will be in send message later
-# like, "if you have valid message id - sure, we will update message for ya"
-
 # get chat members
 # /g/s/chat/thread/434cd5b4-a984-42c4-8375-46c1c6e0803d/member?type=default&start=0&size=40
 
@@ -1661,6 +1664,8 @@ async def get_chat_members(
     pageToken: str | None = None,
 ):
     t1 = timestamp()
+    trigger_uid = request.state.session.get("uid")
+    size = size if 0 < size <= 100 else 25
 
     if type not in ["default", "co-host", "at", "organizer-transfer-candidates"]:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
@@ -1672,6 +1677,12 @@ async def get_chat_members(
     if not chat_info:
         connection.close()
         return Errors.DataNotExist(spent_time=timestamp() - t1, lang=request.state.lang)
+
+    if (
+        chat_info["chatType"] != 2
+        and trigger_uid not in chat_info["memberList"] + chat_info["invitedList"]
+    ):
+        return Errors.NotEnoughRights()
 
     xndc_users = connection.get(f"x{ndcId}", "Users")
 
@@ -2063,13 +2074,17 @@ async def transfer_host(request: Request, chatId: str, ndcId: int = 0):
         "tippersList": [],
     }
 
-    await chat.update_one(
-        {"id": chatId},
-        {"$set": {"hostId": host_candidates[0], "tipInfo": reset_tip_info}},
-    )
-    answer = Base.Answer(
-        spent_time=timestamp() - t1,
-    )
+    new_host = host_candidates[0]
+    if isinstance(new_host, str) and new_host in chat_info["memberList"]:
+        await chat.update_one(
+            {"id": chatId},
+            {"$set": {"hostId": host_candidates[0], "tipInfo": reset_tip_info}},
+        )
+        answer = Base.Answer(
+            spent_time=timestamp() - t1,
+        )
+    else:
+        answer = Errors.SUS()
 
     connection.close()
     return answer
@@ -2393,9 +2408,9 @@ async def invite_to_chat(request: Request, chatId: str, ndcId: int = 0):
     connection = await Database().init()
     chat = connection.get(f"x{ndcId}", "Chats")
     chat_info = await chat.find_one({"id": chatId})
-    staff = [chat_info["hostId"]] + chat_info.get("cohostsId", [])
+    staff = [chat_info["hostId"]] + chat_info.get("cohostsIds", [])
     if uid not in staff or uid not in chat_info["memberList"]:
-        if not data.get("canMembersInvite", True):
+        if not chat_info.get("canMembersInvite", True):
             connection.close()
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
@@ -2494,7 +2509,12 @@ async def join_chat(request: Request, chatId: str, userId: str, ndcId: int = 0):
     if userId in chat_info["bannedUids"]:
         connection.close()
         return Errors.RemovedFromChat(timestamp() - t1, lang=request.state.lang)
-    from helpers.fan_access import can_use_fans_chat
+
+    if (
+        userId not in chat_info.get("invitedList", [])
+        and chat_info.get("chatType", 0) != 2
+    ):
+        return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
     if not await can_use_fans_chat(connection, ndcId, chat_info, userId):
         connection.close()
@@ -2516,7 +2536,7 @@ async def join_chat(request: Request, chatId: str, userId: str, ndcId: int = 0):
     await chat.update_one(
         {"id": chatId},
         {
-            "$push": {"memberList": userId},
+            "$addToSet": {"memberList": userId},
             "$pull": {"invitedList": userId},
             "$set": {
                 "lastMessageId": messageId,

@@ -1,9 +1,10 @@
 import base64
-from datetime import datetime, timedelta, timezone as _tz
+from datetime import datetime, timedelta
+from datetime import timezone as _tz
+
 from fastapi import Request
 
 from helpers.database.redis import get as get_redis
-
 
 CHECKIN_COIN_REWARDS = [1.0, 2.0, 3.0, 10.0]
 CHECKIN_COIN_WEIGHTS = [0.50, 0.30, 0.15, 0.05]

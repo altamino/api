@@ -1,6 +1,8 @@
 from random import choice
 from typing import Union
+
 from helpers.i18n import i18n
+
 from .base import Base
 
 
@@ -369,6 +371,15 @@ class Errors:
             api_status_code=3105,
             html_status_code=400,
             api_message=i18n.get("errors.VerificationCodeAlreadySent", lang=lang),
+            spent_time=spent_time,
+        )
+
+    @staticmethod
+    def WeakPassword(spent_time: Union[int, float] = 0, lang: str = "en"):
+        return Base.Answer(
+            api_status_code=2001,
+            html_status_code=400,
+            api_message=i18n.get("errors.WeakPassword", lang=lang),
             spent_time=spent_time,
         )
 

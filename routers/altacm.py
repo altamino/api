@@ -4,11 +4,12 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Request
 from pymongo import DESCENDING
+
 from helpers.config import Config
 from helpers.database.mongo import Database
 from helpers.decorators.validauth import validauth_required
 from helpers.routers.cachable import CachableRoute
-from objects import Base, Errors, Communities, User
+from objects import Base, Communities, Errors, User
 from objects.types import UserRole
 
 altacm = APIRouter()
@@ -80,6 +81,9 @@ async def promotions(request: Request, ndcId: int, userId: str):
     t1 = timestamp()
 
     trigger_uid = request.state.session["uid"]
+    if trigger_uid == userId:
+        return Errors.SUS()
+
     destruction_mode = request.method == "DELETE"
 
     if not destruction_mode:
@@ -98,9 +102,14 @@ async def promotions(request: Request, ndcId: int, userId: str):
 
         user = await sensitive_table.find_one({"id": trigger_uid})
         local_user = await ndc_users_table.find_one({"id": trigger_uid})
-        gu = await ndc_users_table.find_one({"id": userId})
+        affected_user = await ndc_users_table.find_one({"id": userId})
 
-        if not gu:
+        if (
+            not local_user
+            or not affected_user
+            or affected_user.get("status", 0) in [9, 10]
+            or local_user.get("status", 0) in [9, 10]
+        ):
             return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
         is_god = bool(user) and UserRole.is_global_staff(user.get("role", 0))
@@ -109,6 +118,9 @@ async def promotions(request: Request, ndcId: int, userId: str):
         )
 
         if not (is_god or is_admin):
+            return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+
+        if not is_god and local_user.get("role", 0) <= affected_user.get("role", 0):
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
         if role == UserRole.Agent:
@@ -286,6 +298,9 @@ async def create_community(request: Request):
 @altacm.delete("/altacm/s/community/x{ndcId}/destroy")
 @validauth_required
 async def destroy_community(request: Request, ndcId: int):
+    if ndcId == 0:
+        return Errors.SUS()
+
     t1 = timestamp()
 
     # how you dare destroying community!

@@ -1,54 +1,49 @@
-from helpers.follow_state import project_profiles, project_profile
-from pymongo import ReturnDocument
 import random
 from datetime import UTC, datetime, timedelta
 from re import escape as regex_escape
 from time import time as timestamp
 from uuid import uuid4
+
 from fastapi import APIRouter, Request
-from pymongo import DESCENDING
-from services.store import StoreService
-import asyncio
-from helpers.config import Config
-from helpers.decorators.validauth import validauth_required
-from helpers.adminWS import send_ws_message as send_admin_ws
+from pymongo import DESCENDING, ReturnDocument
+
+from helpers import coin_ledger
 from helpers.adminWS import ApiBroadcastType
-from helpers.notification import create_notification
-from objects.types import OnlineStatus, NotificationType
-from helpers.database.redis import get as get_redis
+from helpers.adminWS import send_ws_message as send_admin_ws
 from helpers.checkins import (
     CHECKIN_COIN_REWARDS,
     CHECKIN_COIN_WEIGHTS,
     LOTTERY_REWARDS,
     LOTTERY_WEIGHTS,
     REPAIR_COIN_COST,
-    REPAIR_WINDOW_SIZE,
-    REPAIR_METHOD_COIN,
     REPAIR_METHOD_AMINOPLUS,
-    local_date,
-    date_str,
-    iso_to_unix,
-    get_tz,
-    earned_rep,
-    compute_streak,
-    compute_broken_streaks,
-    has_check_in_today,
-    build_history_b64,
+    REPAIR_METHOD_COIN,
+    REPAIR_WINDOW_SIZE,
     build_checkin_history_obj,
+    build_history_b64,
     build_reminder_result,
+    compute_broken_streaks,
+    compute_streak,
+    date_str,
+    earned_rep,
+    get_tz,
+    has_check_in_today,
+    iso_to_unix,
+    local_date,
 )
-
-
-from helpers.database.models import Community, ModelFabric
-from helpers.database.mongo import Database
-from helpers import coin_ledger
-from helpers.decorators.turtlelimit import TurtleTime, turtlelimiter
-from helpers.decorators.strikecheck import strike_check
-from helpers.functions import calculate_page_tokens, parse_page_token
-from helpers.routers.cachable import CachableRoute
-from objects import Base, Comments, Errors, User, MediaList
-from objects.types import UserRole
+from helpers.config import Config
 from helpers.constraint_decorator import not_banned, not_blocked
+from helpers.database.mongo import Database
+from helpers.database.redis import get as get_redis
+from helpers.decorators.turtlelimit import TurtleTime, turtlelimiter
+from helpers.decorators.validauth import validauth_required
+from helpers.follow_state import project_profile, project_profiles
+from helpers.functions import calculate_page_tokens, parse_page_token
+from helpers.notification import create_notification
+from helpers.routers.cachable import CachableRoute
+from objects import Base, Errors, MediaList, User
+from objects.types import NotificationType, OnlineStatus, UserRole
+from services.store import StoreService
 
 profile_methods = APIRouter()
 profile_methods.route_class = CachableRoute

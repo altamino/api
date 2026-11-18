@@ -15,10 +15,10 @@ from fastapi import APIRouter, Request
 
 from helpers.aquarium import Blake
 from helpers.config import Config
-from helpers.functions import is_app_link
 from helpers.database.models import Global, ModelFabric
 from helpers.database.mongo import Database
 from helpers.database.redis import get as get_redis
+from helpers.functions import is_app_link
 from helpers.generator import Generator
 from helpers.processors.email import EmailProcessor
 from helpers.processors.session import SessionProcessor
@@ -80,7 +80,7 @@ async def get_altamino_team(request: Request):
         )
         global_members = await global_cursor.to_list(length=None)
         if not global_members:
-            return Base.Answer(spent_time=timestamp() - t1, userProfileList=[])
+            return Base.Answer({"userProfileList": []}, spent_time=timestamp() - t1)
 
         global_ids = [m["id"] for m in global_members]
 

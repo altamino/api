@@ -5,9 +5,10 @@ from fastapi import APIRouter, Request
 
 from helpers.database.models import Global, ModelFabric
 from helpers.database.mongo import Database
+from helpers.decorators.turtlelimit import TurtleTime, turtlelimiter
 from helpers.generator import Generator
 from helpers.routers.cachable import CachableRoute
-from objects import Base, Errors, Links, Communities
+from objects import Base, Communities, Errors, Links
 
 links = APIRouter()
 links.route_class = CachableRoute
@@ -19,6 +20,7 @@ links.route_class = CachableRoute
 @links.post("/g/s/link-translation")
 @links.post("/g/s-x{ndcId}/link-translation")
 @links.post("/x{ndcId}/s/link-translation")
+@turtlelimiter(limit=5, period=TurtleTime.minute, tag="link-gen")
 async def make_link(request: Request, ndcId: int = 0):
     t1 = timestamp()
     data = await request.json()
@@ -84,6 +86,7 @@ async def make_link(request: Request, ndcId: int = 0):
 @links.get("/x{ndcId}/s/link-translation")
 @links.get("/g/s/link-identify")
 @links.get("/x{ndcId}/s/link-identify")
+@turtlelimiter(limit=10, period=TurtleTime.minute, tag="link-res")
 async def resolute_link(request: Request, q: str, ndcId: int = 0):
     t1 = timestamp()
     db = await Database().init()
