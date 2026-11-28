@@ -11,7 +11,7 @@ class Database:
             Config.MONGODB_CONNECTION_STRING, uuidRepresentation="pythonLegacy"
         )
 
-    async def init(self) -> motor.motor_asyncio.AsyncIOMotorClient:
+    async def init(self) -> "Database":
         self.__connection = motor.motor_asyncio.AsyncIOMotorClient(
             Config.MONGODB_CONNECTION_STRING, uuidRepresentation="pythonLegacy"
         )
