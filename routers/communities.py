@@ -2081,7 +2081,7 @@ async def tipping(request: Request, ndcId: int = 0):
         BlogType.Vote,
         BlogType.Image,
     ]:
-        tables[x] = f"Blogs"
+        tables[x] = "Blogs"
 
     table = tables.get(objectType)
     if not table:

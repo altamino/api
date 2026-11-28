@@ -21,7 +21,9 @@ class __i18n_singleton:
                     content = f.read()
                     self.data[lang] = yaml.safe_load(content)
             except Exception:
-                print(f"No translation for {lang} since there is no {path}/{lang}.yaml")
+                print(
+                    f"No translation for {lang} since there is no {self.path}/{lang}.yaml"
+                )
         return
 
     def get(self, key: str, lang: str = "en") -> str:

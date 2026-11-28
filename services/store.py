@@ -302,39 +302,6 @@ class StoreService:
         docs = await cursor.to_list(length=None)
         return [d["ndcId"] for d in docs if d.get("ndcId")]
 
-    async def apply_avatar_frame(self, frame_id: str, apply_to_all: bool) -> bool:
-        if frame_id:
-            owned = await self._collection("UserStoreItems").find_one(
-                {
-                    "uid": self.uid,
-                    "objectType": StoreItemType.AvatarFrame,
-                    "objectId": frame_id,
-                }
-            )
-            if owned is None:
-                return False
-
-        value = frame_id or None
-        if not apply_to_all:
-            target = (
-                self.db.get(f"x{self.ndcId}", "Users")
-                if self.ndcId
-                else self._collection("Users")
-            )
-            await target.update_one({"id": self.uid}, {"$set": {"frameId": value}})
-            return True
-
-        for ndc in await self._user_ndc_ids():
-            await self.db.get(f"x{ndc}", "Users").update_one(
-                {"id": self.uid},
-                {"$set": {"frameId": value}},
-            )
-        await self._collection("Users").update_one(
-            {"id": self.uid},
-            {"$set": {"frameId": value}},
-        )
-        return True
-
     async def frame_icon(self, frame_id: str | None) -> dict | None:
 
         if not frame_id:
