@@ -1,17 +1,26 @@
-# API
+# AltAmino API
 
 ![Static Badge](https://img.shields.io/badge/branch-dev-red?style=for-the-badge)
 
-Main branch where magic happens.
+Backend API for the AltAmino platform.
 
-Expect bugs, problems and etc.
+This is the development branch. Expect bugs and breaking changes.
 
 ## Quick Start
 
-Use [altamino/docker-compose](https://github.com/altamino/docker-compose) as an example of quick start.
+1. Use [altamino/docker-compose](https://github.com/altamino/docker-compose) as a deployment reference.
+2. Configure the required S3 bucket.
+3. Keep service credentials out of version control.
 
-Don't forget to set up S3 bucket!
+## Reporting Issues
 
-## TODO (in code):
+When reporting bugs, include:
+- Steps to reproduce the issue.
+- Expected and actual behavior.
+- Relevant logs and commit version.
 
-- full [ty](https://github.com/astral-sh/ty) check pass
+Remove sensitive information before sharing logs.
+
+## TODO
+
+- Full [ty](https://github.com/astral-sh/ty) check pass.
