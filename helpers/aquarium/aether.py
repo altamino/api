@@ -26,11 +26,6 @@ class _Aether:
                     f"AES key must be 16, 24 or 32 bytes, got {len(self.key)}"
                 )
         else:
-            # No key configured: fall back to an ephemeral one so standalone
-            # scripts still work, but make it loud. A random key per process
-            # produces different inspectors in every worker, which splits
-            # rate-limit counters (Config.validate() refuses to start the API
-            # in this state).
             logging.getLogger(__name__).warning(
                 "AETHER_KEY is not set; using an ephemeral per-process key"
             )
