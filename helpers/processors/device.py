@@ -1,5 +1,7 @@
 from hashlib import sha1
-from hmac import new
+from hmac import compare_digest, new
+
+from .acm_transport_keys import DEVICE_KEYS
 
 
 class DeviceProcessor:
@@ -24,12 +26,20 @@ class DeviceProcessor:
         False - device_id is NOT valid
         """
 
-        did_keys = DeviceProcessor.did_keys
+        if not isinstance(device_id, str):
+            return False
+        did_keys = DeviceProcessor.did_keys | DEVICE_KEYS
         device_id = device_id.upper()
         prefix, identifier, mac = device_id[:2], device_id[:-40], device_id[-40:]
         if prefix not in did_keys.keys():
             return False
 
+        # A malformed identifier must be rejected, not raise a 500.
+        try:
+            raw_identifier = bytes.fromhex(identifier)
+        except ValueError:
+            return False
+
         dev_key = did_keys[prefix]
-        calculated_mac = new(dev_key, bytes.fromhex(identifier), sha1).hexdigest()
-        return mac.upper() == calculated_mac.upper()
+        calculated_mac = new(dev_key, raw_identifier, sha1).hexdigest()
+        return compare_digest(mac.upper(), calculated_mac.upper())

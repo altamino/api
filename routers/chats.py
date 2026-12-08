@@ -1,4 +1,5 @@
 import asyncio
+import re
 from base64 import b64decode
 from datetime import UTC, datetime
 from random import choice
@@ -11,10 +12,22 @@ from boto3 import resource
 from fastapi import APIRouter, Request
 from pymongo import DESCENDING
 
-from helpers import coin_ledger
+from helpers import coin_ledger, media_video
 from helpers.adminWS import ApiBroadcastType
 from helpers.adminWS import send_ws_message as send_admin_ws
+from helpers.audio import audio_duration, detect_audio
+from helpers.chat_access import (
+    can_join,
+    can_read,
+    can_write,
+    is_member,
+    is_staff,
+    may_invite,
+)
+from helpers.chat_media_metadata import preview_content, validate_extensions
 from helpers.chat_preferences import parse_thread_ids, recent_rows, set_pin
+from helpers.chat_send_limit import chat_send_limiter
+from helpers.chat_video import cover_image, is_chat_upload, multipart_video, video_info
 from helpers.config import Config
 from helpers.constraint_decorator import not_banned
 from helpers.database.models import Community, ModelFabric
@@ -25,14 +38,13 @@ from helpers.decorators.strikecheck import strike_check
 from helpers.decorators.turtlelimit import TurtleTime, turtlelimiter
 from helpers.fan_access import can_use_fans_chat
 from helpers.functions import (
-    audio_length,
     calculate_page_tokens,
     detect_file_ext,
     is_app_link,
     is_hex_str,
     parse_page_token,
 )
-from helpers.imageTools import ImageTools
+from helpers.imageTools import image_for_upload
 from helpers.processors.push import PushProcessor
 from helpers.routers.cachable import CachableRoute
 from helpers.tipping_limiter import check_and_increment_tipping_limit
@@ -43,6 +55,382 @@ from services.store import StoreService
 
 chats = APIRouter()
 chats.route_class = CachableRoute
+
+LEFT_OR_BANNED = (5, 9, 10)
+DEFAULT_TIP_INFO = {
+    "tipOptionList": [
+        {"value": 2, "icon": "https://media.altamino.top/monetization/coins.png"},
+        {
+            "value": 10,
+            "icon": "https://media.altamino.top/monetization/stack_of_coins.png",
+        },
+        {
+            "value": 50,
+            "icon": "https://media.altamino.top/monetization/tall_stack_of_coins.png",
+        },
+    ],
+    "tipMaxCoin": 500,
+    "tippersCount": 0,
+    "tippable": True,
+    "tipMinCoin": 1,
+    "tipCustomOption": {
+        "value": None,
+        "icon": "https://media.altamino.top/monetization/bag_of_coins.png",
+    },
+    "tippedCoins": 0,
+    "tippersList": [],
+}
+
+
+def _chat_uid(request):
+    session = request.state.session
+    return session.get("uid") if session.get("validsession") else None
+
+
+def _chat_now():
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+async def _chat_json(request):
+    try:
+        data = request.state.json_body
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+async def _chat_staff_helper(db, ndcId, uid):
+    user = await db.get(f"x{ndcId}", "Users").find_one({"id": uid}, {"role": 1}) or {}
+    account = await db.get(table="Users").find_one({"id": uid}, {"role": 1}) or {}
+    return UserRole.is_global_staff(account.get("role", 0)) or UserRole.is_local_staff(
+        user.get("role", 0)
+    )
+
+
+def _chat_organizer(chat, uid):
+    return uid == chat.get("hostId") or uid in (chat.get("cohostsIds") or [])
+
+
+@chats.post("/x{ndcId}/s/chat/thread/{chatId}/mark-as-unread")
+@chats.post("/g/s/chat/thread/{chatId}/mark-as-unread")
+async def mark_as_unread(request: Request, chatId: str, ndcId: int = 0):
+    t1 = timestamp()
+    uid = _chat_uid(request)
+    if not uid:
+        return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
+    db = await Database().init()
+    try:
+        chats_table = db.get(f"x{ndcId}", "Chats")
+        result = await chats_table.update_one(
+            {"id": chatId, "memberList": uid},
+            {"$set": {f"lastReadedList.{uid}": "2000-01-01T00:00:00Z"}},
+        )
+        if not result.matched_count:
+            return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
+        return Base.Answer(
+            {"thread": await Chat.Info(chatId, db, ndcId=ndcId, trigger_uid=uid)},
+            spent_time=timestamp() - t1,
+        )
+    finally:
+        db.close()
+
+
+@chats.post("/x{ndcId}/s/chat/thread/leave")
+@chats.post("/g/s/chat/thread/leave")
+@chats.delete("/x{ndcId}/s/chat/thread/leave")
+@chats.delete("/g/s/chat/thread/leave")
+async def leave_many(request: Request, ndcId: int = 0, threadIds: str | None = None):
+    """Batch 'leave chats'. Chats you host are skipped (transfer them first, like the single leave)."""
+    t1 = timestamp()
+    uid = _chat_uid(request)
+    if not uid:
+        return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
+    ids = threadIds
+    if not ids:
+        ids = (await _chat_json(request)).get("threadIds")
+    if isinstance(ids, str):
+        ids = [i for i in ids.replace(" ", "").split(",") if i]
+    ids = [i for i in (ids or []) if isinstance(i, str)][:100]
+    if not ids:
+        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+    db = await Database().init()
+    try:
+        chats_table = db.get(f"x{ndcId}", "Chats")
+        left, skipped = [], []
+        async for chat in chats_table.find(
+            {"id": {"$in": ids}, "memberList": uid},
+            {"id": 1, "hostId": 1, "chatType": 1},
+        ):
+            if chat.get("hostId") == uid and chat.get("chatType") != 0:
+                skipped.append(chat["id"])
+                continue
+            await chats_table.update_one(
+                {"id": chat["id"], "memberList": uid},
+                {
+                    "$pull": {"memberList": uid, "cohostsIds": uid},
+                    "$inc": {"membersCount": -1},
+                },
+            )
+            left.append(chat["id"])
+        return Base.Answer(
+            {"leftThreadIds": left, "skippedThreadIds": skipped},
+            spent_time=timestamp() - t1,
+        )
+    finally:
+        db.close()
+
+
+@chats.get("/x{ndcId}/s/user-profile/{uid}/chat-invite-check/{target}")
+@chats.get("/g/s/user-profile/{uid}/chat-invite-check/{target}")
+async def chat_invite_check(request: Request, uid: str, target: str, ndcId: int = 0):
+    """Can `target` be invited to a chat by the caller? No if they blocked each other or closed invites."""
+    t1 = timestamp()
+    me = _chat_uid(request)
+    if not me:
+        return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
+    db = await Database().init()
+    try:
+        users = db.get(f"x{ndcId}", "Users") if ndcId else db.get(table="Users")
+        row = await users.find_one({"id": target}, {"status": 1, "extensions": 1}) or {}
+        if not row or row.get("status", 0) in LEFT_OR_BANNED:
+            return Errors.AccountNotExist(timestamp() - t1, lang=request.state.lang)
+        g = db.get(table="Users")
+        theirs = await g.find_one({"id": target}, {"blockedUidList": 1}) or {}
+        mine = await g.find_one({"id": me}, {"blockedUidList": 1}) or {}
+        blocked = me in (theirs.get("blockedUidList") or []) or target in (
+            mine.get("blockedUidList") or []
+        )
+        closed = (row.get("extensions") or {}).get(
+            "privilegeOfChatInviteRequest"
+        ) is False
+        if blocked or closed:
+            return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+        return Base.Answer(spent_time=timestamp() - t1)
+    finally:
+        db.close()
+
+
+@chats.post("/x{ndcId}/s/chat/thread/{chatId}/transfer-organizer/apply")
+@chats.post("/g/s/chat/thread/{chatId}/transfer-organizer/apply")
+async def claim_organizer(request: Request, chatId: str, ndcId: int = 0):
+    """Claim a chat whose host left or lost the account: a co-host first, else the oldest member."""
+    t1 = timestamp()
+    uid = _chat_uid(request)
+    if not uid:
+        return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
+    db = await Database().init()
+    try:
+        chats_table = db.get(f"x{ndcId}", "Chats")
+        chat = await chats_table.find_one({"id": chatId})
+        if not chat or uid not in (chat.get("memberList") or []):
+            return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
+        host = chat.get("hostId")
+        host_row = (
+            await db.get(f"x{ndcId}", "Users").find_one({"id": host}, {"status": 1})
+            if host
+            else None
+        )
+        host_gone = (
+            not host
+            or host not in (chat.get("memberList") or [])
+            or not host_row
+            or host_row.get("status", 0) in LEFT_OR_BANNED
+        )
+        if not host_gone:
+            return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+        cohosts = [
+            c
+            for c in (chat.get("cohostsIds") or [])
+            if c in (chat.get("memberList") or [])
+        ]
+        if (
+            cohosts
+            and uid not in cohosts
+            and not await _chat_staff_helper(db, ndcId, uid)
+        ):
+            return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+        await chats_table.update_one(
+            {"id": chatId, "hostId": host},
+            {
+                "$set": {"hostId": uid, "tipInfo": dict(DEFAULT_TIP_INFO)},
+                "$pull": {"cohostsIds": uid},
+            },
+        )
+        return Base.Answer(
+            {"thread": await Chat.Info(chatId, db, ndcId=ndcId, trigger_uid=uid)},
+            spent_time=timestamp() - t1,
+        )
+    finally:
+        db.close()
+
+
+@chats.post("/x{ndcId}/s/chat/thread/{chatId}/member/{target}/invite-av-chat")
+@chats.post("/g/s/chat/thread/{chatId}/member/{target}/invite-av-chat")
+async def invite_av_chat(request: Request, chatId: str, target: str, ndcId: int = 0):
+    """Ring a chat member into the ongoing call (live-layer/websocket push)."""
+    t1 = timestamp()
+    uid = _chat_uid(request)
+    if not uid:
+        return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
+    db = await Database().init()
+    try:
+        chat = await db.get(f"x{ndcId}", "Chats").find_one(
+            {"id": chatId}, {"memberList": 1, "title": 1}
+        )
+        if (
+            not chat
+            or uid not in (chat.get("memberList") or [])
+            or target not in (chat.get("memberList") or [])
+        ):
+            return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+        try:
+            await send_admin_ws(
+                {"ndcId": ndcId, "threadId": chatId, "inviter": uid, "threadType": 1},
+                [target],
+                ApiBroadcastType.InviteChatPush,
+            )
+        except Exception as e:
+            print("invite-av-chat push failed:", type(e).__name__)
+        return Base.Answer(spent_time=timestamp() - t1)
+    finally:
+        db.close()
+
+
+@chats.post("/x{ndcId}/s/chat/thread/{chatId}/vvchat-presenter/invite")
+@chats.post("/g/s/chat/thread/{chatId}/vvchat-presenter/invite")
+async def presenter_invite(request: Request, chatId: str, ndcId: int = 0):
+    t1 = timestamp()
+    uid = _chat_uid(request)
+    if not uid:
+        return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
+    db = await Database().init()
+    try:
+        chat = await db.get(f"x{ndcId}", "Chats").find_one(
+            {"id": chatId}, {"hostId": 1, "cohostsIds": 1}
+        )
+        if not chat or not _chat_organizer(chat, uid):
+            return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+        return Base.Answer(spent_time=timestamp() - t1)
+    finally:
+        db.close()
+
+
+@chats.get("/x{ndcId}/s/chat/thread/{chatId}/avchat-reputation")
+@chats.get("/g/s/chat/thread/{chatId}/avchat-reputation")
+@chats.post("/x{ndcId}/s/chat/thread/{chatId}/avchat-reputation")
+@chats.post("/g/s/chat/thread/{chatId}/avchat-reputation")
+async def avchat_reputation(request: Request, chatId: str, ndcId: int = 0):
+    """AltAmino does not award call reputation, so it reports none."""
+    t1 = timestamp()
+    if not _chat_uid(request):
+        return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
+    return Base.Answer(
+        {"duration": 0, "participantCount": 0, "totalReputation": 0},
+        spent_time=timestamp() - t1,
+    )
+
+
+@chats.post("/x{ndcId}/s/chat/thread/{chatId}/tipping-perm-status/{mode}")
+@chats.post("/g/s/chat/thread/{chatId}/tipping-perm-status/{mode}")
+async def tipping_permission(request: Request, chatId: str, mode: str, ndcId: int = 0):
+    """Host/co-host switch for coin tips in the chat (tipInfo.tippable)."""
+    t1 = timestamp()
+    uid = _chat_uid(request)
+    if not uid:
+        return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
+    if mode not in ("enable", "disable"):
+        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+    db = await Database().init()
+    try:
+        chats_table = db.get(f"x{ndcId}", "Chats")
+        chat = await chats_table.find_one(
+            {"id": chatId}, {"hostId": 1, "cohostsIds": 1, "tipInfo": 1}
+        )
+        if not chat:
+            return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
+        if not _chat_organizer(chat, uid) and not await _chat_staff_helper(
+            db, ndcId, uid
+        ):
+            return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+        tip_info = dict(DEFAULT_TIP_INFO, **(chat.get("tipInfo") or {}))
+        tip_info["tippable"] = mode == "enable"
+        await chats_table.update_one({"id": chatId}, {"$set": {"tipInfo": tip_info}})
+        return Base.Answer(
+            {"thread": await Chat.Info(chatId, db, ndcId=ndcId, trigger_uid=uid)},
+            spent_time=timestamp() - t1,
+        )
+    finally:
+        db.close()
+
+
+_KINDS = {
+    "chat/thread": ("Chats", "hostId"),
+    "blog": ("Blogs", "authorId"),
+    "item": ("Blogs", "authorId"),
+}
+
+
+async def _thank(request, kind, objectId, tipper, ndcId):
+    t1 = timestamp()
+    uid = _chat_uid(request)
+    if not uid:
+        return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
+    table_name, owner_field = _KINDS[kind]
+    db = await Database().init()
+    try:
+        table = db.get(f"x{ndcId}", table_name)
+        row = await table.find_one({"id": objectId}, {owner_field: 1})
+        if not row:
+            return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
+        if row.get(owner_field) != uid:
+            return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+        await table.update_one(
+            {"id": objectId, "tipInfo.tippersList.uid": tipper},
+            {"$set": {"tipInfo.tippersList.$.lastThankedTime": _chat_now()}},
+        )
+        return Base.Answer(spent_time=timestamp() - t1)
+    finally:
+        db.close()
+
+
+for _kind in _KINDS:
+    for _scope in ("tipping", "g-tipping"):
+        for _prefix in ("/x{ndcId}/s/", "/g/s/"):
+
+            async def _thank_route(
+                request: Request, objectId: str, tipper: str, ndcId: int = 0, _k=_kind
+            ):
+                return await _thank(request, _k, objectId, tipper, ndcId)
+
+            chats.add_api_route(
+                f"{_prefix}{_kind}/{{objectId}}/{_scope}/tipped-users/{{tipper}}/thank",
+                _thank_route,
+                methods=["POST"],
+            )
+
+
+@chats.get("/x{ndcId}/s/chat/thread/{chatId}/g-tipping/tipped-users")
+@chats.get("/g/s/chat/thread/{chatId}/g-tipping/tipped-users")
+async def chat_global_tippers(
+    request: Request, chatId: str, ndcId: int = 0, start: int = 0, size: int = 25
+):
+    return await tipped_users(
+        request=request, chatId=chatId, ndcId=ndcId, start=start, size=size
+    )
+
+
+@chats.get("/x{ndcId}/s/blog/{blogId}/g-tipping/tipped-users")
+@chats.get("/g/s/blog/{blogId}/g-tipping/tipped-users")
+@chats.get("/x{ndcId}/s/item/{blogId}/g-tipping/tipped-users")
+@chats.get("/g/s/item/{blogId}/g-tipping/tipped-users")
+async def blog_global_tippers(
+    request: Request, blogId: str, ndcId: int = 0, start: int = 0, size: int = 25
+):
+    from routers.blogs import get_blog_tiped_users_summary
+
+    return await get_blog_tiped_users_summary(
+        request=request, blogId=blogId, ndcId=ndcId, start=start, size=size
+    )
 
 
 """
@@ -87,21 +475,55 @@ async def get_live_layer_chats(
     v: int = 2,
 ):
     t1 = timestamp()
-    size = size if 0 < size < 101 else 25
+    from helpers.native_access import NativeAccess, NativeError
+
+    if not request.state.session.get("validsession"):
+        return Errors.InvalidSession()
+    if ndcId < 0 or start < 0 or not 1 <= size <= 100:
+        return Errors.InvalidRequest()
     start = parse_page_token(pageToken, start)
 
     db = await Database().init()
     try:
+        access = NativeAccess()
+        access.db = db
+        trigger_uid = request.state.session["uid"]
+        try:
+            await access.account(trigger_uid, ndcId)
+        except NativeError:
+            return Errors.NotEnoughRights()
         table = db.get(f"x{ndcId}", "Chats")
 
         featured_query = {
             "featuredType": 5,
+            "chatType": 2,
+            "status": {"$nin": [5, 9, 10]},
+            "bannedUids": {"$ne": trigger_uid},
             "$expr": {
                 "$gt": [
                     {
                         "$add": [
-                            "$featuredTime",
-                            {"$multiply": ["$featuredDuration", 1000]},
+                            {
+                                "$convert": {
+                                    "input": "$featuredTime",
+                                    "to": "long",
+                                    "onError": 0,
+                                    "onNull": 0,
+                                }
+                            },
+                            {
+                                "$multiply": [
+                                    {
+                                        "$convert": {
+                                            "input": "$featuredDuration",
+                                            "to": "long",
+                                            "onError": 0,
+                                            "onNull": 0,
+                                        }
+                                    },
+                                    1000,
+                                ]
+                            },
                         ]
                     },
                     int(t1 * 1000),
@@ -113,6 +535,7 @@ async def get_live_layer_chats(
             item
             async for item in table.find(featured_query)
             .sort([("featuredType", DESCENDING), ("featuredTime", DESCENDING)])
+            .skip(start)
             .limit(size)
         ]
 
@@ -145,7 +568,7 @@ async def _get_chatting_chat_ids(ndcId: int) -> list[str]:
     redis = get_redis()
     pattern = f"x{ndcId}:chat:*:chatting"
     chat_ids = []
-    async for key in redis.scan_iter(pattern):
+    async for key in redis.scan_iter(pattern, count=2048):
         if isinstance(key, bytes):
             key = key.decode()
         # key: x{ndcId}:chat:{chatId}:chatting
@@ -163,28 +586,9 @@ async def live_layer_public_chats(
     start: int = 0,
     size: int = 20,
 ):
-    t1 = timestamp()
-    trigger_uid = request.state.session.get("uid")
-    con = await Database().init()
+    from routers.live_detail import content_detail
 
-    try:
-        chat_ids = await _get_chatting_chat_ids(ndcId)
-        page_ids = chat_ids[start : start + size]
-
-        chats = [
-            await Chat.Info(chatId, trigger_uid=trigger_uid, connection=con)
-            for chatId in page_ids
-        ]
-
-        answer = {
-            "threadList": [
-                c for c in chats if c is not None and c.get("type") == ChatType.Public
-            ]
-        }
-    finally:
-        con.close()
-
-    return Base.Answer(answer, spent_time=timestamp() - t1)
+    return await content_detail(request, "public-chats", ndcId, start, size)
 
 
 # chat search
@@ -264,8 +668,27 @@ async def user_search(
 """
 
 
+@chats.get("/g/s/chat/thread/explore/categories/{categoryId}")
+@chats.get("/x{ndcId}/s/chat/thread/explore/categories/{categoryId}")
+async def explore_chat_category(
+    request: Request,
+    categoryId: str,
+    ndcId: int = 0,
+    start: int = 0,
+    size: int = 20,
+    language: str = "en",
+    pageToken: str | None = None,
+    pagingType: str = "t",
+):
+    from helpers.chat_explore import get_category
+
+    return await get_category(
+        request, categoryId, ndcId, start, size, language, pageToken
+    )
+
+
 @chats.get("/g/s/chat/thread/explore/categories")
-@chats.get("/x{ndcId}/s/chat/thread/explore/categories")  # ?need
+@chats.get("/x{ndcId}/s/chat/thread/explore/categories")
 async def get_explore_chats(
     request: Request,
     ndcId: int = 0,
@@ -275,14 +698,11 @@ async def get_explore_chats(
     size: int = 4,
     pageToken: str | None = None,
 ):
-    t1 = timestamp()
+    from helpers.chat_explore import get_categories
 
-    request.state.session.get("uid")
-    # con = await Database().init()
-    answer = {"categoryList": [], "communityInfoMapping": {}}
-
-    # con.close()
-    return Base.Answer(answer, spent_time=timestamp() - t1)
+    return await get_categories(
+        request, ndcId, start, size, threadPreviewSize, language, pageToken
+    )
 
 
 @chats.get("/x{ndcId}/s/chat/thread/search")
@@ -341,9 +761,18 @@ async def get_chat_info(chatId: str, request: Request, ndcId: int = 0):
         return Errors.InvalidSession()
 
     trigger_uid = request.state.session.get("uid")
-    thread = await Chat.Info(chatId, trigger_uid=trigger_uid, ndcId=ndcId)
-    if thread["type"] != 2 and thread["membershipStatus"] == 0:
-        return Errors.NotEnoughRights()
+    db = await Database().init()
+    chat = await db.get(f"x{ndcId}", "Chats").find_one({"id": chatId})
+    if not chat:
+        db.close()
+        return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
+    if not can_read(chat, trigger_uid):
+        db.close()
+        return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+    thread = await Chat.Info(chat, connection=db, trigger_uid=trigger_uid, ndcId=ndcId)
+    db.close()
+    if not thread:
+        return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
 
     return Base.Answer(
         {"thread": thread},
@@ -355,46 +784,57 @@ async def get_chat_info(chatId: str, request: Request, ndcId: int = 0):
 # [POST] /g/s/chat/thread/{chatId}/vvchat-permission
 @chats.post("/g/s/chat/thread/{chatId}/vvchat-permission")
 @chats.post("/x{ndcId}/s/chat/thread/{chatId}/vvchat-permission")
-async def vvchat_permission(request: Request, chatId: str, ndcId: int = 0):
+async def vvchat_permission(
+    request: Request,
+    chatId: str,
+    ndcId: int = 0,
+):
     t1 = timestamp()
     if not request.state.session["validsession"]:
         return Errors.InvalidSession()
 
     trigger_uid = request.state.session.get("uid")
-    payload = await request.json()
-    vv_chat_join_type = payload.get("vvChatJoinType", 1)
-    if not isinstance(vv_chat_join_type, int):
+    payload = request.state.json_body
+    value = payload.get("vvChatJoinType") if isinstance(payload, dict) else None
+    if type(value) is not int or value not in (1, 2, 3):
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
-
     db = await Database().init()
-    table = db.get(f"x{ndcId}", "Chats")
-    chat_info = await table.find_one({"id": chatId})
-    if not chat_info:
+    try:
+        table = db.get(f"x{ndcId}", "Chats")
+        chat = await table.find_one({"id": chatId})
+        if not chat or chat.get("status", 0) in (5, 9, 10):
+            return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
+        account = await db.get(table="Users").find_one({"id": trigger_uid})
+        member = await db.get(f"x{ndcId}", "Users").find_one({"id": trigger_uid})
+        if (
+            not account
+            or not member
+            or account.get("status", 0) in (5, 9, 10)
+            or member.get("status", 0) in (5, 9, 10)
+            or not can_write(chat, trigger_uid)
+            or (
+                trigger_uid != chat.get("hostId")
+                and trigger_uid not in chat.get("cohostsIds", [])
+                and chat.get("chatType") != 0
+            )
+        ):
+            return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+        if Config.AGORA_ADMIN_ONLY_MODE and not UserRole.is_global_staff(
+            account.get("role", 0)
+        ):
+            return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+        await table.update_one({"id": chatId}, {"$set": {"vvChatJoinType": value}})
+        return Base.Answer(
+            {
+                "threadId": chatId,
+                "ndcId": ndcId,
+                "uid": trigger_uid,
+                "vvChatJoinType": value,
+            },
+            spent_time=timestamp() - t1,
+        )
+    finally:
         db.close()
-        return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
-    if Config.AGORA_ADMIN_ONLY_MODE:
-        user_table = db.get(table="Users")
-        user = await user_table.find_one({"id": trigger_uid})
-        if user is None:
-            return Errors.NotEnoughRights(
-                spent_time=timestamp() - t1, lang=request.state.lang
-            )
-
-        role = user.get("role", 0)
-        if not UserRole.is_global_staff(role):
-            return Errors.NotEnoughRights(
-                spent_time=timestamp() - t1, lang=request.state.lang
-            )
-
-    # AltAmino client only needs a successful ack for this request.
-    response = {
-        "threadId": chatId,
-        "ndcId": ndcId,
-        "uid": trigger_uid,
-        "vvChatJoinType": vv_chat_join_type,
-    }
-    db.close()
-    return Base.Answer(response, spent_time=timestamp() - t1)
 
 
 async def chat_apply_bubble(
@@ -464,8 +904,7 @@ async def edit_chat(chatId: str, request: Request, ndcId: int = 0):
     if not request.state.session["validsession"]:
         return Errors.InvalidSession()
 
-    data = await request.json()
-    print(f"editing data for chat {chatId}:", data)
+    data = request.state.json_body
     trigger_uid = request.state.session.get("uid")
     if chatId == "apply-bubble":
         return await chat_apply_bubble(request, t1, ndcId, data, trigger_uid)
@@ -478,20 +917,23 @@ async def edit_chat(chatId: str, request: Request, ndcId: int = 0):
         "cohostsIds", []
     ):
         ext = data.get("extensions", {})
+        if not isinstance(ext, dict):
+            db.close()
+            return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
         bg = ext.get("bm")
         if isinstance(bg, list):
-            bg = bg[1]
-        # TODO: verify image url
+            bg = bg[1] if len(bg) > 1 else None
 
         update_chat = {}
-        if data.get("content"):
-            update_chat.update({"description": data["content"]})
-        if data.get("title"):
-            update_chat.update({"title": data["title"]})
-        if data.get("icon"):
-            update_chat.update({"icon": data["icon"]})
-        if bg:
-            update_chat.update({"background": bg})
+        if isinstance(data.get("content"), str):
+            update_chat["description"] = data["content"][:2000]
+        if isinstance(data.get("title"), str) and data["title"].strip():
+            update_chat["title"] = data["title"][:100]
+        # Only our own media hosts are kept; foreign links are ignored.
+        if isinstance(data.get("icon"), str) and is_app_link(data["icon"]):
+            update_chat["icon"] = data["icon"]
+        if isinstance(bg, str) and is_app_link(bg):
+            update_chat["background"] = bg
 
         update_chat.update(
             {
@@ -507,10 +949,29 @@ async def edit_chat(chatId: str, request: Request, ndcId: int = 0):
                 and await club_enabled(db, ndcId, chat_info["hostId"])
             )
 
-        print(update_chat)
+        if "publishToGlobal" in data:
+            publish = data["publishToGlobal"]
+            if type(publish) is not int or publish not in (0, 1):
+                db.close()
+                return Errors.InvalidRequest()
+            if publish and (
+                chat_info.get("chatType") != 2
+                or update_chat.get("fansOnly", chat_info.get("fansOnly", False))
+            ):
+                db.close()
+                return Errors.InvalidRequest()
+            update_chat["publishToGlobal"] = publish
+        if update_chat.get("fansOnly") is True:
+            update_chat["publishToGlobal"] = 0
 
         if len(update_chat) > 1:
             await table.update_one({"id": chatId}, {"$set": update_chat})
+            if "publishToGlobal" in update_chat:
+                from helpers.chat_explore import sync_publication
+
+                await sync_publication(
+                    db, ndcId, chatId, update_chat["publishToGlobal"] == 1
+                )
 
         answer = Base.Answer(
             {
@@ -534,17 +995,24 @@ async def edit_chat(chatId: str, request: Request, ndcId: int = 0):
 @chats.post("/g/s/chat/thread/{chatId}/member/{uid}/background")
 @chats.post("/x{ndcId}/s/chat/thread/{chatId}/member/{uid}/background")
 @not_banned()
-async def edit_background_chat(chatId: str, request: Request, ndcId: int = 0):
+async def edit_background_chat(
+    chatId: str,
+    request: Request,
+    ndcId: int = 0,
+):
     t1 = timestamp()
     if not request.state.session["validsession"]:
         return Errors.InvalidSession()
 
-    data = await request.json()
+    data = request.state.json_body
     trigger_uid = request.state.session.get("uid")
 
     db = await Database().init()
     table = db.get(f"x{ndcId}", "Chats")
     chat_info = await table.find_one({"id": chatId})
+    if not chat_info:
+        db.close()
+        return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
 
     if chat_info["hostId"] == trigger_uid or trigger_uid in chat_info.get(
         "cohostsIds", []
@@ -554,10 +1022,14 @@ async def edit_background_chat(chatId: str, request: Request, ndcId: int = 0):
         if len(data.get("media", [])) > 2:
             bg = data["media"][1]
             if not is_app_link(bg):
+                db.close()
                 return Errors.InvalidMediaContent()
 
         elif data.get("mediaUploadValue"):
             value = data["mediaUploadValue"]
+            if len(value) > Config.MAX_IMAGE_BASE64_SIZE:
+                db.close()
+                return Errors.BigMediaContent(timestamp() - t1, lang=request.state.lang)
 
             s3 = resource(
                 service_name=Config.S3_SERVICE_NAME,
@@ -566,8 +1038,12 @@ async def edit_background_chat(chatId: str, request: Request, ndcId: int = 0):
                 endpoint_url=Config.S3_ENDPOINT_URL,
             )
             image_bytes = b64decode(value)
+            if len(image_bytes) > Config.MAX_IMAGE_FILE_SIZE:
+                db.close()
+                return Errors.BigMediaContent(timestamp() - t1, lang=request.state.lang)
             filetype = detect_file_ext(image_bytes[:128])
             if filetype is None:
+                db.close()
                 return Errors.InvalidMediaContent(
                     spent_time=timestamp() - t1, lang=request.state.lang
                 )
@@ -576,8 +1052,18 @@ async def edit_background_chat(chatId: str, request: Request, ndcId: int = 0):
                 + "".join([choice(ascii_letters + digits) for _ in range(64)])
                 + filetype
             )
-            body = ImageTools.compress(b64decode(value), filetype[1:])
-            s3.Bucket(Config.S3_BUCKET_NAME).put_object(Key=filename, Body=body)
+            try:
+                body = await image_for_upload(
+                    image_bytes, filetype[1:], trigger_uid, db
+                )
+            except (ValueError, TypeError):
+                db.close()
+                return Errors.InvalidMediaContent(
+                    spent_time=timestamp() - t1, lang=request.state.lang
+                )
+            s3.Bucket(Config.S3_BUCKET_NAME).put_object(
+                Key=filename, Body=body, ContentType="image/" + filetype[1:]
+            )
             bg = Config.MEDIA_BASE_URL + filename
 
         if bg:
@@ -652,9 +1138,10 @@ async def if_chat_exists(
         query = {
             "chatType": 0,
             "$or": [
+                {"memberList": {"$all": [uid, q]}},
+                {"invitedList": {"$all": [uid, q]}},
                 {"$and": [{"memberList": uid}, {"invitedList": q}]},
                 {"$and": [{"memberList": q}, {"invitedList": uid}]},
-                {"memberList": [q, uid]},
             ],
         }
         req = await table.find_one(query)
@@ -782,20 +1269,26 @@ async def if_chat_exists(
 async def create_chat(request: Request, ndcId: int = 0):
     t1 = timestamp()
 
-    data = await request.json()
-    trigger_uid = request.state.session.get("uid")
-    if data["type"] == ChatType.Private and (
-        data.get("inviteeUids", []) == [] or len(data.get("inviteeUids", [])) != 1
+    data = request.state.json_body
+    chatType = data.get("type")
+    if type(chatType) is not int:
+        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+    inviteeUids = data.get("inviteeUids") or []
+    if not isinstance(inviteeUids, list) or not all(
+        isinstance(uid, str) for uid in inviteeUids
     ):
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+    trigger_uid = request.state.session.get("uid")
+    if chatType == ChatType.Private and (inviteeUids == [] or len(inviteeUids) != 1):
+        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
-    if data["type"] == ChatType.PrivateGroup and data.get("inviteeUids", []) == []:
+    if chatType == ChatType.PrivateGroup and inviteeUids == []:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
     db = await Database().init()
-    if data.get("inviteeUids"):
+    if inviteeUids:
         blocked_by = await db.get(table="Users").find_one(
-            {"id": {"$in": data["inviteeUids"]}, "blockedUidList": trigger_uid}
+            {"id": {"$in": inviteeUids}, "blockedUidList": trigger_uid}
         )
         trigger_row = await db.get(table="Users").find_one({"id": trigger_uid})
         if blocked_by and not UserRole.is_global_staff(trigger_row.get("role", 0)):
@@ -803,12 +1296,12 @@ async def create_chat(request: Request, ndcId: int = 0):
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
     table = db.get(f"x{ndcId}", "Chats")
 
-    if data["type"] == ChatType.Private:
+    if chatType == ChatType.Private:
         query = {
             "chatType": ChatType.Private,
             "$or": [
-                {"memberList": {"$all": [trigger_uid] + data["inviteeUids"]}},
-                {"invitedList": {"$all": [trigger_uid] + data["inviteeUids"]}},
+                {"memberList": {"$all": [trigger_uid] + inviteeUids}},
+                {"invitedList": {"$all": [trigger_uid] + inviteeUids}},
             ],
         }
         req = await table.find_one(query)
@@ -820,15 +1313,19 @@ async def create_chat(request: Request, ndcId: int = 0):
         chatObj = req
     else:
         chatId = str(uuid4())
-        if data["type"] == ChatType.Public:
-            bm = data.get("extensions", {}).get("bm") or [None, None]
+        if chatType == ChatType.Public:
+            extensions = data.get("extensions") or {}
+            if not isinstance(extensions, dict):
+                db.close()
+                return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+            bm = extensions.get("bm") or [None, None]
             bg = bm[1] if len(bm) > 1 else None
             chatObj = ModelFabric.Construct(
                 Community.Chats,
-                chatType=data["type"],
+                chatType=chatType,
                 id=chatId,
                 hostId=trigger_uid,
-                invitedList=data.get("inviteeUids", []),
+                invitedList=inviteeUids,
                 memberList=[trigger_uid],
                 background=(
                     bg
@@ -839,7 +1336,7 @@ async def create_chat(request: Request, ndcId: int = 0):
                 description=data.get("content", ""),
                 icon=data.get("icon"),
             )
-            if (data.get("extensions") or {}).get("fansOnly") is True:
+            if (extensions or {}).get("fansOnly") is True:
                 from helpers.fan_access import club_enabled
 
                 if await club_enabled(db, ndcId, trigger_uid):
@@ -847,12 +1344,21 @@ async def create_chat(request: Request, ndcId: int = 0):
         else:
             chatObj = ModelFabric.Construct(
                 Community.Chats,
-                chatType=data["type"],
+                chatType=chatType,
                 id=chatId,
                 hostId=trigger_uid,
-                invitedList=data["inviteeUids"],
+                invitedList=inviteeUids,
                 memberList=[trigger_uid],
             )
+    # The creator must have a profile in this community; a chat whose host has no
+    # profile breaks Chat.Info for every member.
+    creator_profile = await db.get(f"x{ndcId}", "Users").find_one(
+        {"id": trigger_uid}, {"_id": 1}
+    )
+    if creator_profile is None:
+        db.close()
+        return Errors.AccountNotExist(timestamp() - t1, lang=request.state.lang)
+
     await table.insert_one(chatObj)
 
     lastMsgId = str(uuid4())
@@ -1001,19 +1507,20 @@ async def get_chat_messages(
     db = await Database().init()
 
     chat_info = await db.get(f"x{ndcId}", "Chats").find_one({"id": chatId})
+    if not chat_info:
+        db.close()
+        return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
     trigger_uid = request.state.session.get("uid")
 
-    if (
-        trigger_uid not in chat_info.get("memberList", [])
-        and chat_info.get("chatType", 0) != 2
-    ):
+    if not can_read(chat_info, trigger_uid):
+        db.close()
         return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
     if not await can_use_fans_chat(
         db,
         ndcId,
-        await db.get(f"x{ndcId}", "Chats").find_one({"id": chatId}),
-        request.state.session.get("uid"),
+        chat_info,
+        trigger_uid,
     ):
         db.close()
         return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
@@ -1025,9 +1532,34 @@ async def get_chat_messages(
         .limit(size)
         .sort("timestamp", DESCENDING)
     ]
-    xndc_users = db.get(f"x{ndcId}", "Users")
-    global_user = db.get(table="Users")
+    from helpers.history_lookup import PageLookup
+    import asyncio
+    author_ids = [m["authorId"] for m in messages]
+    reply_ids = []
+    for message in messages:
+        ext = message.get("extensions")
+        reply_id = ext.get("replyMessageId") if isinstance(ext, dict) else None
+        if isinstance(reply_id, str) and len(reply_id) <= 100 and reply_id != message.get("messageId"):
+            reply_ids.append(reply_id)
+    reply_lookup = await PageLookup.load(table, "messageId", reply_ids)
+    reply_authors = []
+    for reply_id in set(reply_ids):
+        reply = await reply_lookup.find_one({"messageId": reply_id})
+        if reply and isinstance(reply.get("authorId"), str):
+            reply_authors.append(reply["authorId"])
+    xndc_users, global_user = await asyncio.gather(
+        PageLookup.load(db.get(f"x{ndcId}", "Users"), "id", author_ids + reply_authors),
+        PageLookup.load(db.get(table="Users"), "id", author_ids),
+    )
+    bubble_ids = []
+    for uid in set(author_ids):
+        user = await xndc_users.find_one({"id": uid}) or {}
+        bubble_id = user.get("chatBubbles", {}).get(chatId) or user.get("bubbleId")
+        if bubble_id:
+            bubble_ids.append(bubble_id)
+    bubbles_table = await PageLookup.load(db.get(table="ChatBubbles"), "bubbleId", bubble_ids)
     messageList = []
+    frame_cache = {}
 
     for message in messages:
         user = await xndc_users.find_one({"id": message["authorId"]}) or {}
@@ -1039,7 +1571,6 @@ async def get_chat_messages(
         bubbleVersion = None
 
         if bubbleId:
-            bubbles_table = db.get(table="ChatBubbles")
             bubble = await bubbles_table.find_one({"bubbleId": bubbleId}) or {}
             bubbleVersion = bubble.get("version", 1)
 
@@ -1048,11 +1579,12 @@ async def get_chat_messages(
                 message,
                 chatId,
                 xndc_users,
-                history_table=table,
+                history_table=reply_lookup,
                 ndcId=ndcId,
                 chatBubbleVersion=bubbleVersion,
                 chatBubbleId=bubbleId,
                 global_user=global_user,
+                frame_cache=frame_cache,
             )
         )
 
@@ -1094,11 +1626,12 @@ async def get_chat_messages(
 # /g/s/chat/thread/434cd5b4-a984-42c4-8375-46c1c6e0803d/message
 
 CALL_STATE_MESSAGE_TYPES = list(range(52, 61))
+YTV_VALUE = re.compile(r"ytv://[A-Za-z0-9_-]{11}")
 
 
 @chats.post("/g/s/chat/thread/{chatId}/message")
 @chats.post("/x{ndcId}/s/chat/thread/{chatId}/message")
-@turtlelimiter(limit=3, period=TurtleTime.second, tag="send-message")
+@chat_send_limiter
 @strike_check
 @not_banned()
 async def send_message(request: Request, chatId: str, ndcId: int = 0):
@@ -1106,8 +1639,22 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
     trigger_uid = request.state.session.get("uid")
 
     try:
-        data = await request.json()
-        allowed_types = [0, 2, 3] + CALL_STATE_MESSAGE_TYPES
+        video_upload = (
+            await multipart_video(request) if is_chat_upload(request) else None
+        )
+        data = video_upload.data if video_upload else request.state.json_body
+        if (
+            data.get("mediaType") == 103
+            and not data.get("mediaUploadValue")
+            and isinstance(data.get("mediaValue"), str)
+        ):
+            # the app sends YouTube messages as mediaValue = "ytv://<id>" (nothing to upload)
+            data["mediaUploadValue"] = data["mediaValue"]
+        if data.get("mediaType") == 103 and not YTV_VALUE.fullmatch(
+            str(data.get("mediaUploadValue", ""))
+        ):
+            raise ValueError("bad youtube value")
+        allowed_types = [0, 2, 3, 4] + CALL_STATE_MESSAGE_TYPES
         is_call_state = data["type"] in CALL_STATE_MESSAGE_TYPES
         if (
             (data["type"] not in allowed_types)
@@ -1116,6 +1663,8 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
                 and data.get("mediaType")
                 and data["mediaType"] != 113
                 and (not data.get("mediaUploadValue"))
+                and not video_upload
+                and not (data["type"] == 4 and isinstance(data.get("mediaValue"), str))
             )
             or (
                 not is_call_state
@@ -1133,6 +1682,7 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
             or (
                 not is_call_state
                 and data["type"] != 0
+                and data["type"] != 4
                 and data.get("content") is not None
             )
             or (
@@ -1146,6 +1696,20 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
                 and data.get("mediaType", 0) == 0
                 and not isinstance(data.get("content"), str)
             )
+            or (
+                data["type"] == 4
+                and (
+                    (
+                        video_upload is None
+                        and not isinstance(data.get("mediaValue"), str)
+                    )
+                    or data.get("mediaType") not in (102, 123)
+                    or (
+                        data.get("content") is not None
+                        and not isinstance(data["content"], str)
+                    )
+                )
+            )
         ):
             raise Exception()
     except Exception:
@@ -1155,14 +1719,27 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
     chat = db.get(f"x{ndcId}", "Chats")
     chat_info = await chat.find_one({"id": chatId})
 
+    if not chat_info:
+        db.close()
+        return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
+
     staff = [chat_info["hostId"]] + chat_info.get("cohostsIds", [])
     if chat_info["isViewMode"] and trigger_uid not in staff:
         db.close()
         return Errors.ViewModeEnabled(timestamp() - t1, lang=request.state.lang)
 
-    if trigger_uid not in chat_info["memberList"]:
+    if not can_write(chat_info, trigger_uid):
         db.close()
         return Errors.UserNotJoined(timestamp() - t1, lang=request.state.lang)
+
+    # A blocked pair cannot message each other in a private chat.
+    if chat_info.get("chatType") == ChatType.Private:
+        from helpers.constraint_decorator import blocked_between
+
+        for other in chat_info.get("memberList", []):
+            if other != trigger_uid and await blocked_between(db, trigger_uid, other):
+                db.close()
+                return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
     if not await can_use_fans_chat(db, ndcId, chat_info, trigger_uid):
         db.close()
@@ -1173,11 +1750,120 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
             db.close()
             return Errors.BigMessage(timestamp() - t1, lang=request.state.lang)
 
-    extensions = data.get("extensions", {})
+    try:
+        extensions = validate_extensions(
+            data.get("extensions"), data["type"], data.get("mediaType", 0)
+        )
+    except (ValueError, TypeError, AttributeError):
+        db.close()
+        return Errors.InvalidMessage(timestamp() - t1, lang=request.state.lang)
+    # Owner-configured chat controls. Host/cohosts retain ordinary moderation
+    # privileges; call signalling is not a chat message and is unaffected.
+    if (
+        not is_call_state
+        and trigger_uid not in staff
+        and chat_info.get("chatType") == 2
+    ):
+        timeout = (chat_info.get("projectTimeouts") or {}).get(trigger_uid, 0)
+        if type(timeout) is int and timeout > timestamp():
+            db.close()
+            return Base.Answer(
+                api_status_code=403,
+                api_message=f"Chat timeout: {int(timeout - timestamp()) + 1} seconds remaining",
+                html_status_code=403,
+            )
+        if chat_info.get("projectMediaLocked") is True and (
+            video_upload
+            or data.get("type") in (2, 3, 4)
+            or data.get("mediaType", 0) != 0
+            or data.get("mediaValue")
+            or data.get("mediaUploadValue")
+            or data.get("stickerId")
+            or extensions.get("linkSnippetList")
+        ):
+            db.close()
+            return Base.Answer(
+                api_status_code=403,
+                api_message="Media is disabled in this chat",
+                html_status_code=403,
+            )
+        seconds = chat_info.get("projectSlowSeconds", 0)
+        if type(seconds) is int and seconds in (5, 10, 15, 30, 60, 120):
+            if not await get_redis().set(
+                f"project:slow:{ndcId}:{chatId}:{trigger_uid}", "1", ex=seconds, nx=True
+            ):
+                db.close()
+                return Base.Answer(
+                    api_status_code=219,
+                    api_message=f"Slow mode: wait {seconds} seconds between messages",
+                    html_status_code=429,
+                )
+    from helpers.chat_persona import attach_persona
 
-    if data.get("mediaUploadValue"):
+    extensions = await attach_persona(db, ndcId, chat_info, trigger_uid, extensions)
+
+    if video_upload:
+        uploaded_keys = []
         try:
-            if len(data.get("mediaUploadValue")) > Config.MAX_FILE_SIZE:
+            details = video_info(video_upload.video)
+            cover = cover_image(video_upload.cover)
+            if cover is not None and await bbnonsfw_manual_check(cover):
+                db.close()
+                return Errors.NSFWContent(
+                    spent_time=timestamp() - t1, lang=request.state.lang
+                )
+            s3 = resource(
+                service_name=Config.S3_SERVICE_NAME,
+                aws_access_key_id=Config.S3_ACCESS_KEY,
+                aws_secret_access_key=Config.S3_SECRET_ACCESS_KEY,
+                endpoint_url=Config.S3_ENDPOINT_URL,
+            )
+            bucket = s3.Bucket(Config.S3_BUCKET_NAME)
+            video_key = Config.S3_UPLOADS_FOLDER + "videos/" + str(uuid4()) + ".mp4"
+            bucket.put_object(
+                Key=video_key, Body=video_upload.video, ContentType="video/mp4"
+            )
+            uploaded_keys.append(video_key)
+            mediaLink = Config.MEDIA_BASE_URL + video_key
+            details.pop("width", None)
+            details.pop("height", None)
+            if cover is not None:
+                cover_key = Config.S3_IMAGES_FOLDER + str(uuid4()) + ".jpg"
+                bucket.put_object(Key=cover_key, Body=cover, ContentType="image/jpeg")
+                uploaded_keys.append(cover_key)
+                details["coverImage"] = Config.MEDIA_BASE_URL + cover_key
+            # This is the native ChatMessage.getVideoInfo()/setVideoInfo key.
+            # Never preserve a client-supplied external cover or fake duration.
+            extensions["videoExtensions"] = details
+        except Exception:
+            for key in uploaded_keys:
+                try:
+                    bucket.Object(key).delete()
+                except Exception:
+                    pass
+            db.close()
+            return Errors.InvalidMediaContent(
+                spent_time=timestamp() - t1, lang=request.state.lang
+            )
+    elif data["type"] == 4:
+        details = await media_video.uploaded(db, trigger_uid, data.get("mediaValue"))
+        if details is None:
+            db.close()
+            return Errors.InvalidMediaContent(
+                spent_time=timestamp() - t1, lang=request.state.lang
+            )
+        mediaLink = data["mediaValue"]
+        details.pop("width", None)
+        details.pop("height", None)
+        extensions["videoExtensions"] = details
+    elif data.get("mediaUploadValue"):
+        try:
+            limit = (
+                Config.MAX_IMAGE_BASE64_SIZE
+                if data.get("mediaType") == 100
+                else Config.MAX_FILE_SIZE
+            )
+            if len(data.get("mediaUploadValue")) > limit:
                 db.close()
                 return Errors.BigMediaContent(timestamp() - t1, lang=request.state.lang)
             s3 = resource(
@@ -1188,6 +1874,11 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
             )
             if data["mediaType"] == 100:
                 image_bytes = b64decode(data["mediaUploadValue"])
+                if len(image_bytes) > Config.MAX_IMAGE_FILE_SIZE:
+                    db.close()
+                    return Errors.BigMediaContent(
+                        timestamp() - t1, lang=request.state.lang
+                    )
                 filetype = detect_file_ext(image_bytes)
                 if filetype is None:
                     return Errors.InvalidMediaContent(
@@ -1204,29 +1895,55 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
                     + "".join([choice(ascii_letters + digits) for _ in range(64)])
                     + filetype
                 )
-                body = ImageTools.compress(
-                    b64decode(data["mediaUploadValue"]), filetype[1:]
+                try:
+                    body = await image_for_upload(
+                        image_bytes, filetype[1:], trigger_uid, db
+                    )
+                except (ValueError, TypeError):
+                    db.close()
+                    return Errors.InvalidMediaContent(
+                        spent_time=timestamp() - t1, lang=request.state.lang
+                    )
+                s3.Bucket(Config.S3_BUCKET_NAME).put_object(
+                    Key=filename, Body=body, ContentType="image/" + filetype[1:]
                 )
-                s3.Bucket(Config.S3_BUCKET_NAME).put_object(Key=filename, Body=body)
                 mediaLink = Config.MEDIA_BASE_URL + filename
             elif data["mediaType"] == 110:
                 audio_bytes = b64decode(data["mediaUploadValue"])
+                # Only real audio is stored; the container decides the extension.
+                kind = detect_audio(audio_bytes[:16])
+                if kind is None:
+                    db.close()
+                    return Errors.InvalidMediaContent(
+                        spent_time=timestamp() - t1, lang=request.state.lang
+                    )
+                audio_ext, audio_type = kind
                 filename = (
                     Config.S3_VOICES_FOLDER
                     + "".join([choice(ascii_letters + digits) for _ in range(64)])
-                    + ".aac"
+                    + audio_ext
                 )
-                extensions = extensions | {"duration": audio_length(audio_bytes)}
-                s3.Bucket(Config.S3_BUCKET_NAME).put_object(
-                    Key=filename, Body=audio_bytes
+                extensions = extensions | {
+                    "duration": await asyncio.to_thread(
+                        audio_duration, audio_bytes, audio_ext
+                    )
+                }
+                await asyncio.to_thread(
+                    s3.Bucket(Config.S3_BUCKET_NAME).put_object,
+                    Key=filename,
+                    Body=audio_bytes,
+                    ContentType=audio_type,
                 )
                 mediaLink = Config.MEDIA_BASE_URL + filename
             elif data["mediaType"] == 103:
-                mediaLink = data.get("mediaUploadValue", "ytv://dQw4w9WgXcQ")
+                ytv = data.get("mediaUploadValue", "ytv://dQw4w9WgXcQ")
+                mediaLink = (
+                    ytv if isinstance(ytv, str) and YTV_VALUE.fullmatch(ytv) else None
+                )
             else:
                 mediaLink = None
         except Exception as e:
-            print(e)
+            print("send message media failed:", type(e).__name__)
             db.close()
             return Errors.InvalidMessage(timestamp() - t1, lang=request.state.lang)
     else:
@@ -1271,6 +1988,7 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
 			}
 		]
 	"""
+
     if data.get("replyMessageId"):
         extensions.update({"replyMessageId": data["replyMessageId"]})
 
@@ -1305,6 +2023,24 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
                 spent_time=timestamp() - t1, lang=request.state.lang
             )"""
 
+    # Exact plain-text dice commands only; all native membership, ban, view-only,
+    # fan-access and rate-limit checks above have already passed.
+    from helpers.chat_dice import command, result_message
+
+    dice = command(data)
+    if dice is not None:
+        profile = await db.get(f"x{ndcId}", "Users").find_one({"id": trigger_uid}) or {}
+        if not profile.get("nickname"):
+            profile = await db.get(table="Users").find_one({"id": trigger_uid}) or {}
+        lang = data.get("altaminoDiceLanguage")
+        if not isinstance(lang, str) or lang not in ("pt", "es", "en"):
+            lang = request.state.lang
+        data["content"] = result_message(dice, profile.get("nickname", "User"), lang)
+        data["type"] = (
+            200  # Custom info row; legacy clients retain readable fallback content.
+        )
+        extensions = {}  # Never allow mentions, reply markup or persona to alter an official result.
+
     messageId = str(uuid4())
     xndc_users = db.get(f"x{ndcId}", "Users")
     global_user = db.get(table="Users")
@@ -1317,7 +2053,7 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
         clientRefId=data.get("clientRefId", 0),
         content=data.get("content"),
         extensions=extensions,
-        mediaType=data.get("mediaType", 0),
+        mediaType=data.get("mediaType") or 0,
         mediaValue=mediaLink,
     )
     await table.insert_one(message)
@@ -1354,6 +2090,9 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
         chatBubbleVersion=bubbleVersion,
         global_user=global_user,
     )
+    from helpers.profile_badges import project_payload
+
+    await project_payload(db, messageObj, request.state.lang, ndc_id=ndcId)
     answer = Base.Answer({"message": messageObj}, spent_time=timestamp() - t1)
 
     ws_send_obj = {
@@ -1390,7 +2129,7 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
                     "ndcId": ndcId,
                     "threadId": chatId,
                     "messageType": data["type"],
-                    "content": data.get("content"),
+                    "content": preview_content(data.get("content")),
                     "author": messageObj["author"],
                 },
                 notify_targets,
@@ -1429,12 +2168,17 @@ async def get_message(request: Request, chatId: str, messageId: str, ndcId: int 
         db.close()
         return Errors.DataNotExist(spent_time=timestamp() - t1, lang=request.state.lang)
 
-    if chat_info.get("chatType") != 2:
-        if trigger_uid not in chat_info.get("memberList", []):
-            db.close()
-            return Errors.NotEnoughRights(
-                spent_time=timestamp() - t1, lang=request.state.lang
-            )
+    if not can_read(chat_info, trigger_uid):
+        db.close()
+        return Errors.NotEnoughRights(
+            spent_time=timestamp() - t1, lang=request.state.lang
+        )
+
+    if not await can_use_fans_chat(db, ndcId, chat_info, trigger_uid):
+        db.close()
+        return Errors.NotEnoughRights(
+            spent_time=timestamp() - t1, lang=request.state.lang
+        )
 
     message_table = db.get(f"x{ndcId}", f"_Chat:{chatId}")
     message_data = await message_table.find_one({"messageId": messageId})
@@ -1493,8 +2237,18 @@ async def delete_message(
     work = False
 
     db = await Database().init()
+    chat = db.get(f"x{ndcId}", "Chats")
+    chat_info = await chat.find_one({"id": chatId})
+    if not chat_info:
+        db.close()
+        return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
+
     table = db.get(f"x{ndcId}", f"_Chat:{chatId}")
     original_message = await table.find_one({"messageId": messageId})
+    if not original_message:
+        db.close()
+        return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
+
     if admin.lower() == "admin":  # note: looks stupid
         xndc_users = db.get(f"x{ndcId}", "Users")
 
@@ -1507,25 +2261,46 @@ async def delete_message(
             db.close()
             return Base.Answer(spent_time=timestamp() - t1)
 
+    if not can_write(chat_info, trigger_uid):
+        db.close()
+        return Errors.UserNotJoined(timestamp() - t1, lang=request.state.lang)
+
     if original_message["authorId"] != trigger_uid:
-        chat = db.get(f"x{ndcId}", "Chats")
-        chat_info = await chat.find_one({"id": chatId})
-        if (
-            trigger_uid not in chat_info.get("cohostsIds", [])
-            and trigger_uid != chat_info["hostId"]
-        ):
-            return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
-        else:
-            work = True
-        if chat_info["chatType"] == 0 or chat_info["chatType"] == 1:
-            work = True
+        if not is_staff(chat_info, trigger_uid):
+            db.close()
+            return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+        work = True
     else:
         work = True
 
     if work:
+        # Deleted messages keep no attachments or service metadata behind.
         await table.update_one(
-            {"messageId": messageId}, {"$set": {"content": None, "messageType": 100}}
+            {"messageId": messageId},
+            {
+                "$set": {
+                    "content": None,
+                    "messageType": 100,
+                    "mediaValue": None,
+                    "mediaUploadValue": None,
+                    "extensions": {},
+                }
+            },
         )
+        private_id = (
+            (original_message.get("extensions") or {}).get("viewOnce") or {}
+        ).get("id")
+        if private_id:
+            from helpers.view_once import COLLECTION
+
+            await db.get(table=COLLECTION).delete_one(
+                {
+                    "_id": private_id,
+                    "ndcId": ndcId,
+                    "threadId": chatId,
+                    "messageId": messageId,
+                }
+            )
 
     db.close()
     return Base.Answer(spent_time=timestamp() - t1)
@@ -1535,7 +2310,12 @@ async def delete_message(
 @chats.post("/x{ndcId}/s/chat/thread/{chatId}/message/{messageId}")
 @turtlelimiter(limit=5, period=TurtleTime.second, tag="edit-message")
 @not_banned()
-async def edit_message(request: Request, chatId: str, messageId: str, ndcId: int = 0):
+async def edit_message(
+    request: Request,
+    chatId: str,
+    messageId: str,
+    ndcId: int = 0,
+):
     t1 = timestamp()
     if not request.state.session["validsession"]:
         return Errors.InvalidSession()
@@ -1543,7 +2323,7 @@ async def edit_message(request: Request, chatId: str, messageId: str, ndcId: int
     trigger_uid = request.state.session.get("uid")
 
     try:
-        data = await request.json()
+        data = request.state.json_body
         if not isinstance(data.get("content"), str) or not data["content"].strip():
             raise Exception()
     except Exception:
@@ -1558,9 +2338,9 @@ async def edit_message(request: Request, chatId: str, messageId: str, ndcId: int
 
     if not chat_info:
         db.close()
-        return Errors.DataNotExist(spent_time=timestamp() - t1, lang=request.state.lang)
+        return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
 
-    if trigger_uid not in chat_info.get("memberList", []):
+    if not can_write(chat_info, trigger_uid):
         db.close()
         return Errors.UserNotJoined(timestamp() - t1, lang=request.state.lang)
 
@@ -1581,15 +2361,14 @@ async def edit_message(request: Request, chatId: str, messageId: str, ndcId: int
         db.close()
         return Errors.DataNotExist(spent_time=timestamp() - t1, lang=request.state.lang)
 
-    if message.get("messageType") != 0 or message.get("mediaType", 0) != 0:
+    if (
+        message.get("messageType") != 0
+        or message.get("mediaType", 0) != 0
+        or (message.get("extensions") or {}).get("viewOnce")
+    ):
         db.close()
         return Errors.InvalidMessage(timestamp() - t1, lang=request.state.lang)
 
-    now_time = (
-        message["createdTime"].__class__.utcnow()
-        if hasattr(message["createdTime"], "utcnow")
-        else None
-    )
     edited_time = datetime.utcnow()
 
     await message_table.update_one(
@@ -1629,6 +2408,9 @@ async def edit_message(request: Request, chatId: str, messageId: str, ndcId: int
         global_user=global_user,
     )
 
+    from helpers.profile_badges import project_payload
+
+    await project_payload(db, messageObj, request.state.lang, ndc_id=ndcId)
     answer = Base.Answer({"message": messageObj}, spent_time=timestamp() - t1)
 
     ws_send_obj = {
@@ -1647,6 +2429,12 @@ async def edit_message(request: Request, chatId: str, messageId: str, ndcId: int
     return answer
 
 
+# update message
+# POST /g/s/chat/thread/434cd5b4-a984-42c4-8375-46c1c6e0803d/message/3c10a84c-c9af-4ab1-84fe-ea0c8d5f2f0f
+
+# to reduce complexity it will be in send message later
+# like, "if you have valid message id - sure, we will update message for ya"
+
 # get chat members
 # /g/s/chat/thread/434cd5b4-a984-42c4-8375-46c1c6e0803d/member?type=default&start=0&size=40
 
@@ -1664,11 +2452,17 @@ async def get_chat_members(
     pageToken: str | None = None,
 ):
     t1 = timestamp()
-    trigger_uid = request.state.session.get("uid")
-    size = size if 0 < size <= 100 else 25
+
+    if not request.state.session["validsession"]:
+        return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
 
     if type not in ["default", "co-host", "at", "organizer-transfer-candidates"]:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+
+    if start < 0 or not 0 < size <= 100:
+        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+
+    trigger_uid = request.state.session.get("uid")
 
     connection = await Database().init()
     chat_table = connection.get(f"x{ndcId}", "Chats")
@@ -1676,18 +2470,19 @@ async def get_chat_members(
 
     if not chat_info:
         connection.close()
-        return Errors.DataNotExist(spent_time=timestamp() - t1, lang=request.state.lang)
+        return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
 
-    if (
-        chat_info["chatType"] != 2
-        and trigger_uid not in chat_info["memberList"] + chat_info["invitedList"]
-    ):
-        return Errors.NotEnoughRights()
+    if not can_read(chat_info, trigger_uid):
+        connection.close()
+        return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
     xndc_users = connection.get(f"x{ndcId}", "Users")
 
     if pageToken:
         start = parse_page_token(pageToken, start)
+    if start < 0 or not 0 < size <= 100:
+        connection.close()
+        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
     if type == "default":
         chat_info = await chat_table.find_one(
@@ -1913,9 +2708,13 @@ async def set_cohosts(request: Request, chatId: str, ndcId: int = 0):
     if not request.state.session["validsession"]:
         return Errors.InvalidSession()
 
-    data = await request.json()
+    data = request.state.json_body
     trigger_uid = request.state.session.get("uid")
     new_cohosts = data.get("uidList", [])
+    if not isinstance(new_cohosts, list) or not all(
+        isinstance(uid, str) for uid in new_cohosts
+    ):
+        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
     connection = await Database().init()
     chat = connection.get(f"x{ndcId}", "Chats")
@@ -2019,12 +2818,16 @@ async def del_cohosts(request: Request, chatId: str, uid: str, ndcId: int = 0):
 @chats.post("/g/s/chat/thread/{chatId}/transfer-organizer")
 @chats.post("/x{ndcId}/s/chat/thread/{chatId}/transfer-organizer")
 @not_banned()
-async def transfer_host(request: Request, chatId: str, ndcId: int = 0):
+async def transfer_host(
+    request: Request,
+    chatId: str,
+    ndcId: int = 0,
+):
     t1 = timestamp()
     if not request.state.session["validsession"]:
         return Errors.InvalidSession()
 
-    data = await request.json()
+    data = request.state.json_body
     trigger_uid = request.state.session.get("uid")
     host_candidates = data.get("uidList", [])
     if not host_candidates:
@@ -2032,6 +2835,10 @@ async def transfer_host(request: Request, chatId: str, ndcId: int = 0):
 
     if isinstance(host_candidates, str):
         host_candidates = [host_candidates]
+    elif not isinstance(host_candidates, list) or not all(
+        isinstance(uid, str) for uid in host_candidates
+    ):
+        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
     connection = await Database().init()
     chat = connection.get(f"x{ndcId}", "Chats")
@@ -2043,12 +2850,15 @@ async def transfer_host(request: Request, chatId: str, ndcId: int = 0):
     if trigger_uid != chat_info["hostId"]:
         sensitive_table = connection.get(f"x{ndcId}", "Users")
         user = await sensitive_table.find_one({"id": trigger_uid})
-        if not user or (
-            not UserRole.is_global_staff(user.get("role", 0))
-            and not UserRole.is_local_staff(user.get("role", 0))
-        ):
+        if not user or not UserRole.is_global_staff(user.get("role", 0)):
             connection.close()
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+
+    # The new host has to be somebody who is already in this chat.
+    new_host = host_candidates[0]
+    if new_host not in (chat_info.get("memberList") or []):
+        connection.close()
+        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
     reset_tip_info = {
         "tipOptionList": [
@@ -2074,17 +2884,13 @@ async def transfer_host(request: Request, chatId: str, ndcId: int = 0):
         "tippersList": [],
     }
 
-    new_host = host_candidates[0]
-    if isinstance(new_host, str) and new_host in chat_info["memberList"]:
-        await chat.update_one(
-            {"id": chatId},
-            {"$set": {"hostId": host_candidates[0], "tipInfo": reset_tip_info}},
-        )
-        answer = Base.Answer(
-            spent_time=timestamp() - t1,
-        )
-    else:
-        answer = Errors.SUS()
+    await chat.update_one(
+        {"id": chatId},
+        {"$set": {"hostId": new_host, "tipInfo": reset_tip_info}},
+    )
+    answer = Base.Answer(
+        spent_time=timestamp() - t1,
+    )
 
     connection.close()
     return answer
@@ -2101,13 +2907,15 @@ async def tip_chat(request: Request, chatId: str, ndcId: int = 0):
     trigger_uid = request.state.session.get("uid")
 
     try:
-        data = await request.json()
-        coins = float(data.get("coins", 0))
+        data = request.state.json_body
+        raw = data.get("coins", 0)
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
-    if coins < 1 or coins > 500:
+    # Whole coins only: a float/NaN must not slip past the range check.
+    if type(raw) is not int or not 1 <= raw <= 500:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+    coins = raw
 
     is_blocked, _ = await check_and_increment_tipping_limit(trigger_uid)
     if is_blocked:
@@ -2130,7 +2938,17 @@ async def tip_chat(request: Request, chatId: str, ndcId: int = 0):
         connection.close()
         return Errors.DataNotExist(spent_time=timestamp() - t1, lang=request.state.lang)
 
+    if not can_write(chat_info, trigger_uid):
+        connection.close()
+        return Errors.NotEnoughRights(
+            spent_time=timestamp() - t1, lang=request.state.lang
+        )
+
     host_id = chat_info.get("hostId")
+
+    if host_id == trigger_uid:
+        connection.close()
+        return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
     # Deduct from sender (only if the balance still covers it) and credit chat host
     if not await coin_ledger.debit(connection, trigger_uid, coins):
@@ -2313,7 +3131,6 @@ async def tipped_users(
     connection = await Database().init()
     chat_table = connection.get(f"x{ndcId}", "Chats")
     chat_info = await chat_table.find_one({"id": chatId})
-    print(chatId, ": ", chat_info)
     if chat_info is None:
         connection.close()
         return Errors.DataNotExist(spent_time=timestamp() - t1, lang=request.state.lang)
@@ -2326,10 +3143,22 @@ async def tipped_users(
     g_table = connection.get(table="Users")
 
     tipped_user_list = []
+    local_rows, global_rows = {}, {}
+    page_ids = list(dict.fromkeys(e["uid"] for e in page if isinstance(e.get("uid"), str) and e["uid"]))
+    for offset in range(0, len(page_ids), 128):
+        query = {"id": {"$in": page_ids[offset:offset + 128]}}
+        async for user in ndc_users.find(query):
+            local_rows.setdefault(user["id"], user)
+        async for user in g_table.find(query, {"id": 1, "tagList": 1, "isPaidSubscriber": 1,
+                                                "isTeamMember": 1, "isVerified": 1, "status": 1}):
+            global_rows.setdefault(user["id"], user)
     for entry in page:
         uid = entry.get("uid")
-        row = await ndc_users.find_one({"id": uid})
-        global_row = await g_table.find_one({"id": uid})
+        if not isinstance(uid, str):
+            continue
+        row = local_rows.get(uid)
+        row = dict(row) if row is not None else None
+        global_row = global_rows.get(uid)
         if row is None or global_row is None:
             continue
 
@@ -2344,8 +3173,10 @@ async def tipped_users(
         if global_row.get("status", 0) in [9, 10]:
             row["status"] = global_row["status"]
 
-        async with await StoreService.create(uid, ndcId) as svc:
-            row["iconFrame"] = await svc.frame_icon(row.get("frameId"))
+        row["iconFrame"] = None
+        if row.get("frameId"):
+            async with await StoreService.create(uid, ndcId) as svc:
+                row["iconFrame"] = await svc.frame_icon(row.get("frameId"))
 
         tipper_user = User.GetUserInfo(
             row,
@@ -2398,9 +3229,13 @@ async def tipped_users_summary(
 @not_banned()
 async def invite_to_chat(request: Request, chatId: str, ndcId: int = 0):
     t1 = timestamp()
-    data = await request.json()
+    data = request.state.json_body
     uid = request.state.session.get("uid")
     toInvite = data.get("uids", [])
+    if not isinstance(toInvite, list) or not all(
+        isinstance(member, str) for member in toInvite
+    ):
+        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
     if uid in [None, "", False]:
         return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
@@ -2408,15 +3243,24 @@ async def invite_to_chat(request: Request, chatId: str, ndcId: int = 0):
     connection = await Database().init()
     chat = connection.get(f"x{ndcId}", "Chats")
     chat_info = await chat.find_one({"id": chatId})
-    staff = [chat_info["hostId"]] + chat_info.get("cohostsIds", [])
-    if uid not in staff or uid not in chat_info["memberList"]:
-        if not chat_info.get("canMembersInvite", True):
-            connection.close()
-            return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+    if not chat_info:
+        connection.close()
+        return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
+
+    # Only members may invite, and nobody is invited into a private chat:
+    # a private chat is made for two people, so it has no invite list at all.
+    if not may_invite(chat_info, uid):
+        connection.close()
+        return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
     actuallyInvite = []
     for member in toInvite:
         if member in chat_info["bannedUids"] and uid != chat_info["hostId"]:
+            continue
+        # Do not force an invite on someone who blocked the inviter (or vice versa).
+        from helpers.constraint_decorator import blocked_between
+
+        if await blocked_between(connection, uid, member):
             continue
         if member in chat_info["invitedList"] or member in chat_info["memberList"]:
             continue
@@ -2503,6 +3347,9 @@ async def join_chat(request: Request, chatId: str, userId: str, ndcId: int = 0):
     connection = await Database().init()
     chat = connection.get(f"x{ndcId}", "Chats")
     chat_info = await chat.find_one({"id": chatId})
+    if not chat_info:
+        connection.close()
+        return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
     if userId in chat_info["memberList"]:
         connection.close()
         return Base.Answer({"membershipStatus": 1}, timestamp() - t1)
@@ -2510,10 +3357,9 @@ async def join_chat(request: Request, chatId: str, userId: str, ndcId: int = 0):
         connection.close()
         return Errors.RemovedFromChat(timestamp() - t1, lang=request.state.lang)
 
-    if (
-        userId not in chat_info.get("invitedList", [])
-        and chat_info.get("chatType", 0) != 2
-    ):
+    # Open chats need nothing, closed chats need an invitation.
+    if not can_join(chat_info, userId):
+        connection.close()
         return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
     if not await can_use_fans_chat(connection, ndcId, chat_info, userId):
@@ -2573,7 +3419,12 @@ async def join_chat(request: Request, chatId: str, userId: str, ndcId: int = 0):
 @turtlelimiter(limit=1, period=TurtleTime.second, tag="jl-chat")
 @not_banned()
 async def leave_chat(
-    request: Request, chatId: str, userId: str, allowRejoin: int = 0, ndcId: int = 0
+    request: Request,
+    chatId: str,
+    userId: str,
+    allowRejoin: int = 0,
+    allow_rejoin: int | None = None,
+    ndcId: int = 0,
 ):
     t1 = timestamp()
     if not request.state.session["validsession"]:
@@ -2587,16 +3438,34 @@ async def leave_chat(
     if uid in [None, "", False]:
         return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
 
+    if not isinstance(chatId, str):
+        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+
+    # The client may send this flag as allowRejoin or allow_rejoin, in the query
+    # string or in the body. Reading only one of them meant a plain kick was
+    # always treated as a ban, so the user could never come back.
+    if allow_rejoin is not None:
+        allowRejoin = allow_rejoin
+    body = request.state.json_body
+    if isinstance(body, dict):
+        for key in ("allowRejoin", "allow_rejoin"):
+            value = body.get(key)
+            if type(value) is bool:
+                allowRejoin = 1 if value else 0
+            elif type(value) is int:
+                allowRejoin = value
+
     connection = await Database().init()
     chat = connection.get(f"x{ndcId}", "Chats")
     chat_info = await chat.find_one({"id": chatId})
+    if not chat_info:
+        connection.close()
+        return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
 
     if userId == uid:
-        print("user leaving")
         work = True
 
     if userId != uid:
-        print("user not leaving, its kick")
         if userId == chat_info["hostId"]:
             connection.close()
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
@@ -2605,17 +3474,17 @@ async def leave_chat(
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
         else:
             work = True
+    elif not is_member(chat_info, userId):
+        # Leaving a chat you are not in would post a fake "left" message.
+        connection.close()
+        return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
     if allowRejoin != 1:
-        print("allow rejoin obviously not 1")
         if uid in chat_info.get("cohostsIds", []) or uid == chat_info["hostId"]:
-            print("ok you have rights")
             ban = True
         else:
-            print("haha you havent rights")
             ban = False
     if ban is True and userId == uid:
-        print("ok ban urself is bad")
         ban = False
 
     if work:
@@ -2631,17 +3500,24 @@ async def leave_chat(
         await table.insert_one(message)
 
         isBan = {"$push": {"bannedUids": userId}} if ban else {}
-        await chat.update_one(
-            {"id": chatId},
-            {
-                "$pull": {"memberList": userId, "invitedList": userId},
-                "$set": {
-                    "lastMessageId": messageId,
-                    "lastMessageTimestamp": message["timestamp"],
-                },
-            }
-            | isBan,
-        )
+        update = {
+            # A leaver keeps no rights, co-host included.
+            "$pull": {"memberList": userId, "cohostsIds": userId},
+            "$set": {
+                "lastMessageId": messageId,
+                "lastMessageTimestamp": message["timestamp"],
+            },
+        }
+        if ban:
+            update["$pull"]["invitedList"] = userId
+        elif userId == uid:
+            # Voluntary leave: nothing to come back to on its own.
+            update["$pull"]["invitedList"] = userId
+        else:
+            # Kicked without a ban: leave the account able to rejoin
+            # (non-public chats need an invitation, which this provides).
+            update["$addToSet"] = {"invitedList": userId}
+        await chat.update_one({"id": chatId}, update | isBan)
 
         xndc_users = connection.get(f"x{ndcId}", "Users")
         messageObj = await Chat.LongMessage(message, chatId, xndc_users, ndcId=ndcId)
@@ -2676,14 +3552,25 @@ async def mark_as_read(request: Request, chatId: str, ndcId: int = 0):
     uid = request.state.session.get("uid")
 
     try:
-        data = await request.json()
-        if not data.get("messageId") or not data.get("createdTime"):
+        data = request.state.json_body
+        if (
+            not isinstance(data, dict)
+            or not isinstance(data.get("messageId"), str)
+            or not data.get("createdTime")
+        ):
             raise Exception()
     except Exception:
         return Errors.InvalidMessage(timestamp() - t1, lang=request.state.lang)
 
     connection = await Database().init()
     chat = connection.get(f"x{ndcId}", "Chats")
+    chat_info = await chat.find_one({"id": chatId})
+    if not chat_info:
+        connection.close()
+        return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
+    if not can_read(chat_info, uid):
+        connection.close()
+        return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
     history = connection.get(f"x{ndcId}", f"_Chat:{chatId}")
     msg = await history.find_one({"messageId": data["messageId"]})
     if msg:
@@ -2726,6 +3613,13 @@ async def toggle_things(
     db = await Database().init()
     table = db.get(f"x{ndcId}", "Chats")
     chat_info = await table.find_one({"id": chatId})
+    if not chat_info:
+        db.close()
+        return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
+
+    if not can_write(chat_info, trigger_uid):
+        db.close()
+        return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
     if chat_info["hostId"] == trigger_uid or trigger_uid in chat_info.get(
         "cohostsIds", []
@@ -2807,7 +3701,10 @@ async def toggle_things(
 @chats.post("/g/s/chat/thread/{chatId}/member/{userId}/alert")
 @chats.post("/x{ndcId}/s/chat/thread/{chatId}/member/{userId}/alert")
 async def chat_alert_options(
-    chatId: str, userId: str, request: Request, ndcId: int = 0
+    chatId: str,
+    userId: str,
+    request: Request,
+    ndcId: int = 0,
 ):
     t1 = timestamp()
     if not request.state.session["validsession"]:
@@ -2819,13 +3716,20 @@ async def chat_alert_options(
     if uid != userId:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
-    data = await request.json()
+    data = request.state.json_body
     alert_option = data.get("alertOption")
 
     if alert_option not in (ChatAlertOptions.ON, ChatAlertOptions.OFF):
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     db = await Database().init()
     chat = db.get(f"x{ndcId}", "Chats")
+    chat_info = await chat.find_one({"id": chatId})
+    if not chat_info:
+        db.close()
+        return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
+    if not can_read(chat_info, uid):
+        db.close()
+        return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
     await chat.update_one(
         {"id": chatId}, {"$set": {f"alertOptions.{uid}": alert_option}}
     )

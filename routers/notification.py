@@ -47,16 +47,23 @@ async def get_notifications(
     g_table = db.get(table="Users")
 
     notification_list = []
+    author_ids = list({doc["authorUid"] for doc in docs if isinstance(doc.get("authorUid"), str) and doc["authorUid"]})
+    scoped_rows, global_rows = {}, {}
+    if author_ids:
+        async for row in author_table.find({"id": {"$in": author_ids}}):
+            scoped_rows.setdefault(row.get("id"), row)
+        async for row in g_table.find({"id": {"$in": author_ids}}):
+            global_rows.setdefault(row.get("id"), row)
     for doc in docs:
         author_uid = doc.get("authorUid")
-        scoped_row = await author_table.find_one({"id": author_uid})
-        global_row = await g_table.find_one({"id": author_uid})
+        scoped_row = scoped_rows.get(author_uid)
+        global_row = global_rows.get(author_uid)
         # A departed community member still has a real global identity.
         author_row = dict(global_row or {}) | dict(scoped_row or {})
 
         author_profile = None
         if author_row:
-            global_row = await g_table.find_one({"id": author_uid})
+            global_row = global_rows.get(author_uid)
             if global_row:
                 author_row["tagList"] = list(
                     set(global_row.get("tagList", []) + author_row.get("tagList", []))
@@ -96,71 +103,121 @@ async def get_notices(
     request: Request,
     ndcId: int = 0,
     type: str | None = None,
-    status: int | None = None,
+    status: str | None = None,
     start: int = 0,
     size: int = 25,
+    pageToken: str | None = None,
 ):
+    from helpers.community_access import page
+    from helpers.functions import str2b85
+
     t1 = timestamp()
-    if not request.state.session["validsession"]:
+    if not request.state.session.get("validsession"):
         return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
-
-    trigger_uid = request.state.session["uid"]
-    size = size if 0 < size < 101 else 25
-
+    uid = request.state.session["uid"]
+    start, size = page(start, size, pageToken)
     db = await Database().init()
-    table = db.get(f"x{ndcId}", "Notices")
-    users_table = db.get(f"x{ndcId}", "Users")
+    try:
+        table = db.get(f"x{ndcId}", "Notices")
+        users = db.get(f"x{ndcId}", "Users")
+        query = {
+            "$or": [{"targetUid": uid}, {"targetUid": {"$exists": False}, "uid": uid}]
+        }
+        if type == "management":
+            from routers.communities import _kindred_source
 
-    query = {"targetUid": trigger_uid}
-    if status is not None:
-        query["status"] = status
-
-    docs = [
-        item
-        async for item in table.find(query)
-        .skip(start)
-        .limit(size)
-        .sort("createdTime", DESCENDING)
-    ]
-
-    notice_list = []
-    for doc in docs:
-        target_user = await users_table.find_one({"id": doc.get("targetUid")})
-        operator = await users_table.find_one({"id": doc.get("operatorUid")})
-
-        notice_list.append(
+            if ndcId and await _kindred_source(db, ndcId, uid, write=True):
+                query = {"kind": "acm-role-invitation-v1"}
+            else:
+                query["kind"] = "acm-role-invitation-v1"
+        if status is not None:
+            status_map = {
+                "pending": 1,
+                "accepted": 2,
+                "approved": 2,
+                "declined": 3,
+                "rejected": 3,
+                "0": 0,
+                "1": 1,
+                "2": 2,
+                "3": 3,
+            }
+            if status not in status_map:
+                return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+            query["status"] = status_map[status]
+        total = await table.count_documents(query)
+        rows = (
+            await table.find(query)
+            .sort([("createdTime", -1), ("id", 1)])
+            .skip(start)
+            .limit(size + 1)
+            .to_list(length=size + 1)
+        )
+        more = len(rows) > size
+        rows = rows[:size]
+        ids = list(
             {
-                "notificationId": doc.get("notificationId"),
-                "noticeId": doc.get("id"),
-                "ndcId": ndcId,
-                "title": doc.get("title"),
-                "targetUser": {
-                    "uid": target_user.get("id") if target_user else None,
-                    "nickname": target_user.get("nickname") if target_user else None,
-                    "level": get_level(target_user.get("reputation", 0))
-                    if target_user
-                    else None,
-                    "reputation": target_user.get("reputation")
-                    if target_user
-                    else None,
-                },
-                "operator": {
-                    "uid": operator.get("id") if operator else None,
-                    "nickname": operator.get("nickname") if operator else None,
-                    "level": get_level(operator.get("reputation", 0))
-                    if operator
-                    else None,
-                    "reputation": operator.get("reputation") if operator else None,
-                    "role": operator.get("role") if operator else None,
-                },
+                i
+                for row in rows
+                for i in (
+                    row.get("targetUid") or row.get("uid"),
+                    row.get("operatorUid") or row.get("triggerId"),
+                )
+                if i
             }
         )
+        profiles = {row["id"]: row async for row in users.find({"id": {"$in": ids}})}
 
-    db.close()
-    return Base.Answer(
-        {"noticeList": notice_list},
-        spent_time=timestamp() - t1,
-    )
+        def summary(id):
+            v = profiles.get(id)
+            if not v:
+                return None
+            return {
+                "uid": id,
+                "nickname": v.get("nickname"),
+                "icon": v.get("icon"),
+                "level": get_level(v.get("reputation", 0) or 0),
+                "reputation": v.get("reputation", 0),
+                "role": v.get("role", 0),
+            }
+
+        items = []
+        for row in rows:
+            kind = row.get("noticeType", row.get("type", 0))
+            items.append(
+                {
+                    "notificationId": row.get("notificationId"),
+                    "noticeId": row.get("id"),
+                    "ndcId": ndcId,
+                    "type": kind,
+                    "status": row.get("status", 0),
+                    "title": row.get("title"),
+                    "content": row.get("content"),
+                    "createdTime": row.get("createdTime"),
+                    "modifiedTime": row.get("modifiedTime", row.get("createdTime")),
+                    "penaltyType": row.get("penaltyType", 0),
+                    "penaltyValue": row.get("penaltyValue", 0),
+                    "targetUser": summary(row.get("targetUid") or row.get("uid")),
+                    "operator": summary(row.get("operatorUid") or row.get("triggerId")),
+                    "extensions": row.get("extensions") or {},
+                }
+            )
+        return Base.Answer(
+            {
+                "noticeList": items,
+                "noticeCount": total,
+                "communityMap": {},
+                "paging": {
+                    "nextPageToken": str2b85(str(start + size)) if more else None,
+                    "prevPageToken": str2b85(str(max(0, start - size)))
+                    if start
+                    else None,
+                },
+            },
+            spent_time=timestamp() - t1,
+        )
+    finally:
+        db.close()
 
 
 @notification_methods.post("/g/s/notification/checked")

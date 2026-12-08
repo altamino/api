@@ -28,6 +28,9 @@ jobs:
         steps:
             - name: Checkout repository
               uses: actions/checkout@v4
+              with:
+                  # Do not leave the job token in .git/config / the build context.
+                  persist-credentials: false
 
             # Install the cosign tool except on PR
             # https://github.com/sigstore/cosign-installer

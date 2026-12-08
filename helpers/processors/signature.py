@@ -1,9 +1,12 @@
 from base64 import b64decode, b64encode
+from binascii import Error as Base64Error
 from hashlib import sha1
-from hmac import new
+from hmac import compare_digest, new
 from typing import Union
 
 from orjson import dumps
+
+from .acm_transport_keys import SIGNATURE_KEYS
 
 
 class SignatureProcessor:
@@ -28,7 +31,7 @@ class SignatureProcessor:
         """
 
         signature = signature.strip()
-        sig_keys = SignatureProcessor.sig_keys
+        sig_keys = SignatureProcessor.sig_keys | SIGNATURE_KEYS
 
         if isinstance(data, dict):
             data = dumps(data)
@@ -41,10 +44,17 @@ class SignatureProcessor:
                 f"Invalid type of data (expected str, bytes or dict, but recieved {type(data)} instead)"
             )
 
-        prefix = b64decode(signature)[:1]
+        try:
+            decoded = b64decode(signature, validate=True)
+        except (Base64Error, ValueError):
+            return False
+        if len(decoded) != 21:
+            return False
+        prefix = decoded[:1]
         if prefix not in sig_keys:
             return False
 
-        return signature == b64encode(
+        expected = b64encode(
             prefix + new(sig_keys[prefix], data, sha1).digest()
         ).decode("utf-8")
+        return compare_digest(signature, expected)

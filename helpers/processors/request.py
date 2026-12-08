@@ -1,16 +1,20 @@
+from math import ceil
+from time import time
+from typing import Optional, Union
+
+from fastapi import Request
+from fastapi.responses import ORJSONResponse
+from orjson import loads
+
+from helpers import media_video
+from helpers.chat_video import is_chat_upload, multipart_video
 from helpers.config import Config
 from objects.errors import Errors
+
 from .device import DeviceProcessor
 from .session import SessionProcessor
 from .signature import SignatureProcessor
 from .useragent import UserAgentProcessor
-
-from math import ceil
-from time import time
-from orjson import loads
-from fastapi import Request
-from typing import Union, Optional
-from fastapi.responses import ORJSONResponse
 
 
 class RequestProcessor:
@@ -29,7 +33,7 @@ class RequestProcessor:
         We really should make a list of requests that
         doing it to filter them, but for now simple
         content-type check is Ok.
-        
+
     """
 
     @staticmethod
@@ -52,7 +56,7 @@ class RequestProcessor:
                 timestamp = int(timestamp)
             else:
                 return False
-        return ceil(time()) - ceil(timestamp / 1000) <= 300
+        return abs(ceil(time()) - ceil(timestamp / 1000)) <= 300
 
     @staticmethod
     async def Validate(request: Request) -> list[Union[bool, Optional[ORJSONResponse]]]:
@@ -79,13 +83,13 @@ class RequestProcessor:
         requests. No blocking IP just because "it's probably a
         server". The more requests, the more time in block. Also
         I'm saying account without jokes. We can totally block
-        account from doing any requests for a period of time. 
+        account from doing any requests for a period of time.
         2. We can just start resetting the connection between
         account or IP and servers if account or IP makes too many
         requests. And the more requests, the more often connection
         reset will appear and the more time it will happen.
         I think it will cause damage to scripts because of dumb
-        coders or because of time they need to wait. 
+        coders or because of time they need to wait.
         """
 
         if headers.get("Host") not in [
@@ -103,6 +107,17 @@ class RequestProcessor:
             if not auid or auid != possible_session["uid"]:
                 return [False, Errors.InvalidSession()]
 
+            # A banned/disabled account loses its live session right away.
+            from helpers.processors.account import (
+                is_blocked,
+            )
+            from helpers.processors.account import (
+                status as account_status,
+            )
+
+            if is_blocked(await account_status(possible_session["uid"])):
+                return [False, Errors.InvalidSession()]
+
             # TODO: maybe its insecure, we need to check it
             request.state.session = {"validsession": True} | possible_session
         else:
@@ -115,6 +130,43 @@ class RequestProcessor:
             content_type = headers.get(
                 "Content-Type", ""
             )  # or "application/octet-stream"
+            if content_type.split(";", 1)[0].strip().lower() == "multipart/form-data":
+                # Only the native video-message route supports multipart. The
+                # payload is signed byte-for-byte by the updated original APK;
+                # this is never a generic content-type/signature bypass.
+                if media_video.is_video_upload(request):
+                    # video + cover to /media/upload (unsigned, like every media upload); parsed and checked by the route
+                    if not request.state.session.get(
+                        "validsession"
+                    ) or not media_video.declared_size_ok(request):
+                        return [False, Errors.InvalidRequest()]
+                    return [True, None]
+                if not is_chat_upload(request) or not request.state.session.get(
+                    "validsession"
+                ):
+                    return [False, Errors.InvalidRequest()]
+                try:
+                    upload = await multipart_video(request)
+                    stamp = upload.data.get("timestamp")
+                    if (
+                        type(stamp) is not int
+                        or not -60_000 <= time() * 1000 - stamp <= 300_000
+                        or not SignatureProcessor.Validate(
+                            headers.get("NDC-MSG-SIG", ""), upload.signature_body
+                        )
+                    ):
+                        return [False, Errors.InvalidRequest()]
+                except (ValueError, TypeError, UnicodeError, KeyError, OverflowError):
+                    return [False, Errors.InvalidRequest()]
+                return [True, None]
+            # The legacy ACM composer serializes JSON as a UTF-8 string.
+            # Only the dedicated authenticated one-use broadcast grant accepts it.
+            if content_type.strip().lower() == "text/plain; charset=utf-8":
+                from helpers.acm_broadcast_legacy import consume_legacy
+
+                if await consume_legacy(request, data):
+                    return [True, None]
+                return [False, Errors.InvalidRequest()]
             c_t_white_list = [
                 "image/jpg",
                 "image/jpeg",
@@ -153,6 +205,13 @@ class RequestProcessor:
                 if not SignatureProcessor.Validate(
                     headers.get("NDC-MSG-SIG", ""), data
                 ):
+                    # Legacy ACM composer cannot sign its serialized JSON.
+                    # Only a fresh, one-use grant from the authenticated push/check
+                    # route is accepted. All other routes still require signatures.
+                    from helpers.acm_broadcast_legacy import consume_legacy
+
+                    if await consume_legacy(request, data):
+                        return [True, None]
                     return [False, Errors.InvalidRequest()]
 
             if (

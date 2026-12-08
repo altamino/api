@@ -30,7 +30,11 @@ class EmailProcessor:
         True if email is good, False if bad
         """
 
+        if not isinstance(email, str):
+            return False
+
         # if not an email, return false
+        email = email.strip()
         if not match(
             r"^([a-z0-9]+(?:[._-][a-z0-9]+)*)@([a-z0-9]+(?:[.-][a-z0-9]+)*\.[a-z]{2,})$",
             email.lower(),
@@ -55,9 +59,11 @@ class EmailProcessor:
                 )
                 info = request.json()
         except Exception:
-            info = {}
+            # Fail closed: if the disposable-mail service is unreachable we do
+            # not accept the address instead of treating an unknown as good.
+            return False
 
-        judge_said = info.get("disposable", "false").lower()
+        judge_said = str(info.get("disposable", "false")).lower()
         return judge_said == "false"
 
     @staticmethod

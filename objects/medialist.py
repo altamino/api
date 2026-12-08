@@ -1,4 +1,5 @@
 from helpers.functions import is_app_link
+import math
 
 
 class MediaList:
@@ -39,6 +40,21 @@ class MediaList:
             desc = desc[:255] if isinstance(desc, str) else None
             tag = tag if isinstance(tag, str) else None
 
-            return [mediaType, url, desc, tag, None, None]
+            metadata = None
+            if mediaType in (102, 123) and len(item) > 5 and isinstance(item[5], dict):
+                source = item[5]
+                metadata = {}
+                for key in ("duration", "width", "height"):
+                    v = source.get(key)
+                    if (
+                        type(v) in (int, float)
+                        and math.isfinite(v)
+                        and 0 < v <= (3600 if key == "duration" else 8192)
+                    ):
+                        metadata[key] = v
+                cover = source.get("coverImage")
+                if isinstance(cover, str) and is_app_link(cover):
+                    metadata["coverImage"] = cover
+            return [mediaType, url, desc, tag, None, metadata]
         else:
             raise Exception("Invalid item for MediaList!")

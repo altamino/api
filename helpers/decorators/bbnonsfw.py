@@ -1,15 +1,17 @@
 import asyncio
+import logging
+import math
 from base64 import b64decode, b64encode
 from functools import wraps
 from io import BytesIO
 from typing import Literal
-import logging
-import math
-from httpx import AsyncClient, HTTPStatusError, TransportError, Timeout
+
+from httpx import AsyncClient, HTTPStatusError, Timeout, TransportError
 from PIL import Image
+
 from helpers.config import Config
-from objects.errors import Errors
 from helpers.functions import detect_file_ext
+from objects.errors import Errors
 
 
 def shrink_image_data_if_needed(
@@ -128,6 +130,7 @@ async def bbnonsfw_manual_check(image: str | bytes) -> bool:
 def bbnonsfw(
     target: Literal["body", "json"],
     key: str | None = None,
+    body_limit=None,
 ):
     def decorator(func):
         @wraps(func)
@@ -136,8 +139,19 @@ def bbnonsfw(
                 return await func(*args, **kwargs)
             request = kwargs.get("request")
             if target == "body":
-                body = b64encode(await request.body()).decode()
+                body = await request.body()
+                # Size is checked before base64 and before the external moderation
+                # call, so an oversized upload is never buffered twice or sent out.
+                limit = (
+                    body_limit(request, body, kwargs.get("target", ""))
+                    if body_limit is not None
+                    else Config.MAX_FILE_SIZE
+                )
+                if len(body) > limit:
+                    logging.getLogger("altamino").info("Media upload rejected: size limit")
+                    return Errors.BigMediaContent()
                 if await bbnonsfw_manual_check(body):
+                    logging.getLogger("altamino").info("Media upload rejected: moderation verdict")
                     return Errors.NSFWContent()
             return await func(*args, **kwargs)
 

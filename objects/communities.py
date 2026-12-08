@@ -1,13 +1,28 @@
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from typing import Union
-from datetime import datetime, timedelta, timezone
 
-from helpers.database.mongo import Database
 from helpers.checkins import date_str
+from helpers.database.mongo import Database
 
 from .medialist import MediaList
-from .user import User
 from .types.users import UserRole
+from .user import User
+
+
+def _safe_cover(url):
+    """A community cover as a media list, or None if it is missing/foreign.
+
+    MediaList.Item raises on a foreign or malformed link; one bad record must
+    not break the community list for everybody.
+    """
+    if not isinstance(url, str) or not url:
+        return None
+    try:
+        return [MediaList.Item(url)]
+    except Exception:
+        return None
+
 
 """
 this is top tier bullshit
@@ -205,6 +220,28 @@ _DEFAULT_PAGES = [
 ]
 
 
+def _build_leaderboards(conf: dict) -> list:
+    # The native ACM uses string IDs 1..5 and expects all five built-in rows.
+    rows = conf.get("leaderboardList")
+    indexed = (
+        {str(row.get("id")): row for row in rows if isinstance(row, dict)}
+        if isinstance(rows, list)
+        else {}
+    )
+    return [
+        {
+            "id": str(i),
+            "type": i,
+            "enabled": True,
+            "style": {},
+            **indexed.get(str(i), {}),
+            "id": str(i),
+            "type": i,
+        }
+        for i in range(1, 6)
+    ]
+
+
 def _build_pages(mods: dict, conf: dict) -> dict:
     default_list = [
         page
@@ -300,45 +337,31 @@ async def _compute_community_heat(table, tz_offset_days: int = 0) -> float:
         date_str(now_local - timedelta(days=i)) for i in range(ACTIVITY_WINDOW_DAYS)
     ]
 
-    total_valid = await table.count_documents(
-        {"status": {"$nin": VALID_STATUSES_EXCLUDE}}
-    )
-    if total_valid == 0:
-        return 0.0
-
+    # Count valid and active members in one aggregation. Preserve the same
+    # activity window, thresholds and treatment of missing/invalid seconds.
     pipeline = [
-        {
-            "$match": {
-                "status": {"$nin": VALID_STATUSES_EXCLUDE},
-                "activeTime": {"$exists": True, "$ne": {}},
-            }
-        },
-        {"$addFields": {"_activeTimeArr": {"$objectToArray": "$activeTime"}}},
-        {
-            "$addFields": {
-                "_recentActiveSeconds": {
-                    "$sum": {
-                        "$map": {
-                            "input": {
-                                "$filter": {
-                                    "input": "$_activeTimeArr",
-                                    "as": "entry",
-                                    "cond": {"$in": ["$$entry.k", recent_days]},
-                                }
-                            },
-                            "as": "entry",
-                            "in": "$$entry.v",
-                        }
-                    }
-                }
-            }
-        },
-        {"$match": {"_recentActiveSeconds": {"$gte": ACTIVE_TIME_THRESHOLD_SECONDS}}},
-        {"$count": "activeCount"},
+        {"$match": {"status": {"$nin": VALID_STATUSES_EXCLUDE}}},
+        {"$project": {"_activeTimeArr": {"$objectToArray": {
+            "$cond": [{"$eq": [{"$type": "$activeTime"}, "object"]},
+                      "$activeTime", {}]
+        }}}},
+        {"$project": {"_recentActiveSeconds": {"$sum": {"$map": {
+            "input": {"$filter": {"input": "$_activeTimeArr", "as": "entry",
+                                  "cond": {"$in": ["$$entry.k", recent_days]}}},
+            "as": "entry",
+            "in": {"$max": [0, {"$convert": {"input": "$$entry.v", "to": "double",
+                                            "onError": 0, "onNull": 0}}]}
+        }}}}},
+        {"$group": {"_id": None, "totalValid": {"$sum": 1},
+                    "activeCount": {"$sum": {"$cond": [
+                        {"$gte": ["$_recentActiveSeconds", ACTIVE_TIME_THRESHOLD_SECONDS]},
+                        1, 0]}}}},
     ]
-
     result = await table.aggregate(pipeline).to_list(length=1)
-    active_count = result[0]["activeCount"] if result else 0
+    if not result:
+        return 0.0
+    total_valid = result[0]["totalValid"]
+    active_count = result[0]["activeCount"]
     if active_count == 0:
         return 0.0
 
@@ -353,9 +376,47 @@ async def _compute_community_heat(table, tz_offset_days: int = 0) -> float:
     return round(max(0.0, min(heat, 1.0)), 2)
 
 
+async def _card_community_heat(table, ndc_id):
+    """Share only the numeric heat across API workers, never access decisions."""
+    import asyncio
+    import math
+    from helpers.database.redis import get
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    key = f"community:heat:card:v1:{day}:{ndc_id}"
+    def decode(value):
+        try:
+            value = float(value)
+            return value if math.isfinite(value) and 0 <= value <= 1 else None
+        except (TypeError, ValueError):
+            return None
+    try:
+        redis = get()
+        cached = decode(await redis.get(key))
+        if cached is not None:
+            return cached
+        owns = await redis.set(key + ":lease", "1", nx=True, ex=15)
+        if not owns:
+            for _ in range(8):
+                await asyncio.sleep(0.1)
+                cached = decode(await redis.get(key))
+                if cached is not None:
+                    return cached
+    except Exception:
+        redis = None
+    result = await _compute_community_heat(table)
+    if redis is not None:
+        try:
+            await redis.set(key, str(result), ex=120)
+        except Exception:
+            pass
+    return result
+
+
 class Communities:
     @staticmethod
     def ModuleInfo(module_data: dict):
+        if isinstance(module_data, bool):
+            module_data = {"enabled": module_data}
         return {
             "enabled": module_data.get("enabled", True),
             "privilege": {
@@ -369,6 +430,7 @@ class Communities:
         ndcId: int | dict,
         connection=None,
         trigger_uid: Union[str, None] = None,
+        discovery: dict | None = None,
     ):
         if not connection:
             connection = await Database().init()
@@ -379,14 +441,20 @@ class Communities:
             data = ndcId
             ndcId = data["id"]
 
-        table = connection.get(f"x{ndcId}", "Users")
-        host_xndcId = await table.find_one({"id": data["agent"]})
-        agent = User.OwnNonSensetiveProfile(host_xndcId, ndcId) if host_xndcId else None
-        community_head_list = await _get_community_head_list(
-            table, ndcId, data["agent"]
-        )  # it's work, but idk why app need it, so i will not add it for now
-        community_heat = await _compute_community_heat(table)
-
+        if discovery is not None:
+            agent = discovery.get("agent")
+            community_head_list = discovery.get("heads", [])
+            community_heat = discovery.get("heat", 0.0)
+        else:
+            table = connection.get(f"x{ndcId}", "Users")
+            host_xndcId = await table.find_one({"id": data["agent"]})
+            agent = (
+                User.OwnNonSensetiveProfile(host_xndcId, ndcId) if host_xndcId else None
+            )
+            community_head_list = await _get_community_head_list(
+                table, ndcId, data["agent"]
+            )  # it's work, but idk why app need it, so i will not add it for now
+            community_heat = await _card_community_heat(table, ndcId)
         membershipStatus = 0
         if trigger_uid and (
             trigger_uid == data.get("agent")
@@ -411,11 +479,11 @@ class Communities:
         return {
             "agent": agent,
             "ndcId": ndcId,
-            "name": data["name"],
-            "link": "http://altamino.top/c/" + data["aminoId"],
-            "endpoint": data["aminoId"],
+            "name": data.get("name") or "",
+            "link": "http://altamino.top/c/" + str(data.get("aminoId") or ""),
+            "endpoint": data.get("aminoId") or "",
             "membershipStatus": membershipStatus,
-            "icon": data["icon"],
+            "icon": data.get("icon"),
             "status": data["status"],
             "membersCount": data.get("membersCount", 0),
             "joinType": data.get("joinType", 0),
@@ -440,7 +508,7 @@ class Communities:
                 "themePackHash": data.get(
                     "themeHash",
                     sha256(
-                        data.get("themeUrl", "https://trolo.lol/example").encode(
+                        str(data.get("themeUrl") or "https://trolo.lol/example").encode(
                             "utf-8"
                         )
                     ).hexdigest(),
@@ -464,6 +532,11 @@ class Communities:
                             "question": Communities.ModuleInfo(question_mod),
                             "catalogEntry": Communities.ModuleInfo(catalog_mod),
                             "quiz": Communities.ModuleInfo(quiz_mod),
+                            "story": Communities.ModuleInfo(mods.get("story", {})),
+                            "webLink": Communities.ModuleInfo(mods.get("webLink", {})),
+                            "liveMode": Communities.ModuleInfo(
+                                mods.get("liveMode", {})
+                            ),
                         },
                     },
                     "chat": {
@@ -478,14 +551,29 @@ class Communities:
                             "audioEnabled": av.get("audioEnabled", True),
                             "videoEnabled": av.get("videoEnabled", True),
                             "audio2Enabled": av.get("audio2Enabled", True),
+                            "privacyProtectionEnabled": av.get(
+                                "privacyProtectionEnabled", True
+                            ),
                         },
-                        "publicChat": Communities.ModuleInfo(chat_mod),
+                        "publicChat": Communities.ModuleInfo(
+                            (
+                                chat_mod
+                                if isinstance(chat_mod, dict)
+                                else {"enabled": chat_mod}
+                            )
+                            | (
+                                {"enabled": chat_mod["publicChatEnabled"]}
+                                if isinstance(chat_mod, dict)
+                                and "publicChatEnabled" in chat_mod
+                                else {}
+                            )
+                        ),
                     },
                     "ranking": {
                         "enabled": _mod_enabled(mods, "ranking"),
                         "leaderboardEnabled": _mod_enabled(mods, "leaderboard"),
                         "rankingTable": conf.get("rankingTable", RANKING_TABLE),
-                        "leaderboardList": conf.get("leaderboardList", []),
+                        "leaderboardList": _build_leaderboards(conf),
                     },
                     "featured": {
                         "enabled": _mod_enabled(mods, "featured"),
@@ -545,6 +633,13 @@ class Communities:
                     },
                 },
                 "appearance": _build_appearance(conf),
+                "general": {
+                    "invitePermission": conf.get("invitePermission", 0),
+                    "welcomeMessage": {
+                        "enabled": conf.get("welcomeMessageEnabled", False),
+                        "text": conf.get("welcomeMessage", ""),
+                    },
+                },
             },
             "advancedSettings": {
                 "pollMinFullBarVoteCount": adv.get("pollMinFullBarVoteCount", 10),
@@ -556,12 +651,10 @@ class Communities:
                 ),
                 "frontPageLayout": conf.get("frontPageLayout", 1),
             },
-            "promotionalMediaList": [MediaList.Item(data["coverUrl"])]
-            if "coverUrl" in data
-            else None,
+            "promotionalMediaList": _safe_cover(data.get("coverUrl")),
             # iOS community cards read their cover from launchPage.mediaList[0].
-            "launchPage": {"mediaList": [MediaList.Item(data["coverUrl"])]}
-            if "coverUrl" in data
+            "launchPage": {"mediaList": _safe_cover(data.get("coverUrl"))}
+            if data.get("coverUrl")
             else None,
         }
 

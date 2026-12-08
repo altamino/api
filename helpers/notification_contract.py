@@ -1,6 +1,7 @@
 """Native Notice contract. Storage remains unchanged; never fabricate an actor."""
 
 from datetime import datetime, timezone
+from helpers.chat_media_metadata import preview_content
 
 
 def native_time(value):
@@ -42,6 +43,8 @@ def notification_dto(doc, ndc_id, operator):
         "contextNdcId",
     )
     result = {key: doc.get(key) for key in keys}
+    for key in ("parentText", "objectText", "contextText"):
+        result[key] = preview_content(result.get(key))
     # NoticeListFragment uses contextNdcId for profile navigation. A missing
     # value becomes zero in Java and incorrectly opens the global profile.
     result["contextNdcId"] = (

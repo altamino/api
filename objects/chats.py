@@ -1,4 +1,5 @@
 from helpers.chat_preferences import is_pinned
+from helpers.chat_media_metadata import public_extensions, preview_content
 from datetime import UTC, datetime
 from typing import Union
 
@@ -94,36 +95,83 @@ class Chat:
         chatBubbleVersion=None,
         chatBubbleId=None,
         global_user=None,
+        _reply_depth=0,
+        frame_cache=None,
     ):
-        extensions = data.get("extensions", {})
-        if extensions is None:
-            extensions = {}
-
-        if extensions.get("replyMessageId"):
-            if history_table is None:
-                con = await Database().init()
-                history_table = con.get(f"x{ndcId}", f"_Chat:{threadId}")
-
-            reply_msg_data = await history_table.find_one(
-                {"messageId": extensions["replyMessageId"]}
-            )
-            if reply_msg_data:
-                extensions.update(
-                    {
-                        "replyMessage": await Chat.LongMessage(
-                            reply_msg_data,
-                            threadId,
-                            xndc_users,
-                            ndcId=ndcId,
-                            history_table=history_table,
-                        )
-                    }
-                )
+        extensions = public_extensions(
+            data.get("extensions"), data.get("messageType"), data.get("mediaType", 0)
+        )
+        # Quotes are always rebuilt from this thread's stored message. Never trust
+        # an embedded client-supplied object or recursively expand quote chains.
+        extensions.pop("replyMessage", None)
+        reply_id = extensions.get("replyMessageId")
+        if (
+            _reply_depth == 0
+            and isinstance(reply_id, str)
+            and len(reply_id) <= 100
+            and reply_id != data.get("messageId")
+        ):
+            con = None
+            try:
+                if history_table is None:
+                    con = await Database().init()
+                    history_table = con.get(f"x{ndcId}", f"_Chat:{threadId}")
+                reply_msg_data = await history_table.find_one({"messageId": reply_id})
+                if reply_msg_data:
+                    extensions["replyMessage"] = await Chat.LongMessage(
+                        reply_msg_data,
+                        threadId,
+                        xndc_users,
+                        ndcId=ndcId,
+                        history_table=history_table,
+                        _reply_depth=1, frame_cache=frame_cache,
+                    )
+            finally:
+                if con is not None:
+                    con.close()
+        elif _reply_depth:
+            extensions.pop("replyMessageId", None)
 
         xndc_data = await xndc_users.find_one({"id": data["authorId"]}) or {}
+        # Staff announcements can originate outside local membership. Use the
+        # sender's actual global public profile; never fabricate a local role.
+        if (
+            not xndc_data
+        ):  # Project Team senders and members who already left the community
+            team_message = data.get("projectTeamMessage") is True
+            db = await Database().init()
+            try:
+                xndc_data = (
+                    await db.get("x0", "Users").find_one({"id": data["authorId"]}) or {}
+                )
+                if not xndc_data:
+                    xndc_data = (
+                        await db.get(table="Users").find_one({"id": data["authorId"]})
+                        or {}
+                    )
+                # Preserve historical messages if the sender's profile was deleted.
+                if not team_message:
+                    xndc_data = {
+                        k: v for k, v in xndc_data.items() if k not in ("role", "_id")
+                    }
+                xndc_data = {
+                    "id": data["authorId"],
+                    "status": 0,
+                    "nickname": "Project Team" if team_message else "",
+                    "createdTime": data["createdTime"],
+                    "modifiedTime": data["createdTime"],
+                    "following": [],
+                    "whoFollows": [],
+                    "allowanceWriteToWall": False,
+                    "allowanceWriteToPM": False,
+                    "extensions": {},
+                    **xndc_data,
+                }
+            finally:
+                db.close()
 
         if global_user is not None:
-            global_row = await global_user.find_one({"id": data["authorId"]})
+            global_row = await global_user.find_one({"id": data["authorId"]}) or {}
             xndc_data["tagList"] = list(
                 set(global_row.get("tagList", []) + xndc_data.get("tagList", []))
             )
@@ -138,13 +186,24 @@ class Chat:
             if global_row.get("status", 0) in [9, 10]:
                 xndc_data["status"] = global_row["status"]
             if global_row.get("extensions", {}).get("__disabledLevel__"):
-                xndc_data["extensions"]["__disabledLevel__"] = global_row["extensions"][
-                    "__disabledLevel__"
-                ]
+                xndc_data.setdefault("extensions", {})["__disabledLevel__"] = (
+                    global_row["extensions"]["__disabledLevel__"]
+                )
             xndc_data["isBot"] = global_row.get("isBot", False)
 
-        async with await StoreService.create(data["authorId"], ndcId) as svc:
-            xndc_data["iconFrame"] = await svc.frame_icon(xndc_data.get("frameId"))
+        frame_id = xndc_data.get("frameId")
+        if not frame_id:
+            xndc_data["iconFrame"] = None
+        elif frame_cache is None or not isinstance(frame_id, str):
+            async with await StoreService.create(data["authorId"], ndcId) as svc:
+                xndc_data["iconFrame"] = await svc.frame_icon(frame_id)
+        else:
+            from copy import deepcopy
+            frame_key = (ndcId, data["authorId"], frame_id)
+            if frame_key not in frame_cache:
+                async with await StoreService.create(data["authorId"], ndcId) as svc:
+                    frame_cache[frame_key] = await svc.frame_icon(frame_id)
+            xndc_data["iconFrame"] = deepcopy(frame_cache[frame_key])
 
         ex = xndc_data.get("extensions", {})
         xndc_data["icon"] = (
@@ -182,16 +241,31 @@ class Chat:
 
     @staticmethod
     def ShortMessage(data: dict):
-        return {
+        result = {
             "uid": data["authorId"],
             "type": data["messageType"],
             "mediaType": data.get("mediaType", 0),
-            "content": data["content"],
+            "content": preview_content(data["content"]),
             "messageId": data["messageId"],
             "createdTime": data["createdTime"],
             "isHidden": False,
             "mediaValue": data.get("mediaValue"),
         }
+        # Preserve only our validated presentation fields in the thread summary;
+        # do not start exposing every arbitrary extension via this short DTO.
+        metadata = public_extensions(
+            data.get("extensions"), data.get("messageType"), data.get("mediaType", 0)
+        )
+        present = {
+            key: metadata[key]
+            for key in ("altaminoSpoiler", "altaminoAlbum")
+            if key in metadata
+        }
+        if present:
+            result["extensions"] = present
+        if present.get("altaminoSpoiler") is True:
+            result["mediaValue"] = None
+        return result
 
     @staticmethod
     async def resolve_chat_bubbles(
@@ -343,6 +417,7 @@ class Chat:
                 datetime.fromtimestamp(0, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             ),
             "type": data["chatType"],
+            "publishToGlobal": 1 if data.get("publishToGlobal") == 1 else 0,
             "status": data["status"],
             "modifiedTime": data["modifiedTime"],
             "lastMessageSummary": Chat.ShortMessage(message),
@@ -362,10 +437,11 @@ class Chat:
                 "visibility": 2,
                 "lastMembersSummaryUpdateTime": 1703655999,
                 "fansOnly": bool(data.get("fansOnly", False)),
-                "vvChatJoinType": 1,
+                "vvChatJoinType": data.get("vvChatJoinType", 1),
                 "channelType": data.get("channelType", 0),
                 "announcement": data["announcement"],
                 "pinAnnouncement": data["pinAnnouncement"],
+                "altaminoRpgMode": data.get("altaminoRpgMode") is True,
             },
             "ndcId": ndcId,
             "isGlobal": ndcId == 0,

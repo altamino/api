@@ -8,7 +8,6 @@ from helpers.database.models import MH_Item, ModelFabric
 from helpers.database.mongo import Database
 from helpers.decorators.validauth import validauth_required
 from helpers.functions import (
-    calculate_page_tokens,
     parse_page_token,
 )
 from helpers.i18n import i18n
@@ -70,6 +69,10 @@ async def check_rights(
     g_user = await db.get(table="Users").find_one({"id": uid})
     g_role = g_user.get("role", 0) if g_user else 0
 
+    # A banned/disabled/deleted account has no rights anywhere.
+    if not g_user or g_user.get("status", 0) in (9, 10):
+        return False, 0
+
     # Глобальный админ платформы может всё и в любом сообществе
     if UserRole.is_global_staff(g_role):
         return True, 3
@@ -79,6 +82,8 @@ async def check_rights(
 
     user = await db.get(f"x{ndcId}", table="Users").find_one({"id": uid})
     if user is None:
+        return False, 0
+    if user.get("status", 0) in (9, 10):
         return False, 0
 
     role = user.get("role", 0)
@@ -100,6 +105,8 @@ async def moderation_history(
     objectType: int = 0,
     size: int = 25,
     pageToken: str | None = None,
+    operatorUid: str | None = None,
+    start: int = 0,
 ):
     t1 = timestamp()
     uid = request.state.session["uid"]
@@ -112,24 +119,36 @@ async def moderation_history(
             spent_time=timestamp() - t1, lang=request.state.lang
         )
 
-    start = parse_page_token(pageToken, 0)
+    start = max(0, parse_page_token(pageToken, start))
     size = size if 0 < size < 101 else 25
 
     table = db.get(f"x{ndcId}", "ModerationHistory")
 
-    if isinstance(objectId, str) and isinstance(objectType, int):
-        query = {"objectId": objectId, "objectType": objectType}
-    else:
-        query = {}
+    query = {}
+    if objectId:
+        query.update({"objectId": objectId, "objectType": objectType})
+    if operatorUid is not None:
+        from uuid import UUID
+
+        try:
+            if str(UUID(operatorUid)) != operatorUid.lower():
+                raise ValueError
+        except (ValueError, TypeError, AttributeError):
+            db.close()
+            return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+        # ACM sends the selected staff member as operatorUid; history stores authorId.
+        query["authorId"] = operatorUid.lower()
 
     history = (
         await table.find(query)
-        .sort("createdTime", -1)
+        .sort([("createdTime", -1), ("_id", -1)])
         .skip(start)
-        .limit(size)
-        .to_list(length=size)
+        .limit(size + 1)
+        .to_list(length=size + 1)
     )
 
+    more = len(history) > size
+    history = history[:size]
     author_ids = list(set([h["authorId"] for h in history if "authorId" in h]))
 
     # Map: objectType -> set of objectIds
@@ -195,10 +214,15 @@ async def moderation_history(
 
     db.close()
 
+    from helpers.functions import str2b85
+
     return Base.Answer(
         {
             "adminLogList": admin_log_list,
-            "paging": calculate_page_tokens(start, size, admin_log_list),
+            "paging": {
+                "nextPageToken": str2b85(str(start + size)) if more else None,
+                "prevPageToken": str2b85(str(max(0, start - size))) if start else None,
+            },
         },
         spent_time=timestamp() - t1,
     )
@@ -215,8 +239,9 @@ async def ban_user_toggle(request: Request, uid: str, ndcId: int = 0):
         return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
 
     try:
-        data = await request.json()
-        reason = data.get("note", {}).get("content", "")
+        data = request.state.json_body
+        raw_reason = data.get("note", {}).get("content", "")
+        reason = raw_reason if isinstance(raw_reason, str) else ""
     except Exception:
         reason = ""
 
@@ -232,6 +257,17 @@ async def ban_user_toggle(request: Request, uid: str, ndcId: int = 0):
 
     is_unban = "unban" in request.url.path
     status = 0 if is_unban else 9
+
+    if is_unban:
+        # Only a banned (or pending) account may be restored; never resurrect a
+        # deleted/disabled one by writing status 0 over it.
+        current_table = (
+            db.get(table="Users") if ndcId == 0 else db.get(f"x{ndcId}", "Users")
+        )
+        current = await current_table.find_one({"id": uid}, {"status": 1})
+        if not current or current.get("status", 0) not in (5, 9):
+            db.close()
+            return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
     can_do2, victimModLevel = await check_rights(db, uid, ndcId)
     if victimModLevel >= hammerModLevel or hammerModLevel < 2:
@@ -258,10 +294,98 @@ async def ban_user_toggle(request: Request, uid: str, ndcId: int = 0):
         )
     )
     if ndcId == 0:
+        from helpers.processors.account import invalidate as invalidate_account
+
+        await invalidate_account(uid)
         await SessionProcessor.EndAllByUser(uid)
+        if not is_unban:
+            from helpers.processors.push import PushProcessor
+
+            await PushProcessor.RemoveAllForUser(uid)
+    elif not is_unban:
+        try:
+            await _remove_banned_member(
+                db, ndcId, uid, request.state.session["uid"], reason
+            )
+        except Exception as e:
+            print(f"ban cleanup x{ndcId} {uid}: {e!r}")
 
     db.close()
     return Base.Answer(spent_time=timestamp() - t1)
+
+
+_BAN_TEXT = {
+    "pt": (
+        "Você foi banido(a) de {name}",
+        "A comunidade {name} foi removida da sua lista de comunidades.",
+        "Motivo: {reason}",
+    ),
+    "es": (
+        "Fuiste baneado(a) de {name}",
+        "La comunidad {name} se quitó de tu lista de comunidades.",
+        "Motivo: {reason}",
+    ),
+    "ru": (
+        "Вы забанены в сообществе {name}",
+        "Сообщество {name} убрано из вашего списка сообществ.",
+        "Причина: {reason}",
+    ),
+    "en": (
+        "You were banned from {name}",
+        "The community {name} was removed from your community list.",
+        "Reason: {reason}",
+    ),
+}
+
+
+async def _remove_banned_member(db, ndcId: int, uid: str, operator: str, reason: str):
+    """Community ban: the community leaves the member's list (they stay status 9 there, so they can't rejoin)
+    and they get a global system notice saying where and why."""
+    communities = db.get(table="Communities")
+    community = await communities.find_one({"id": ndcId}, {"name": 1, "agent": 1})
+    if not community or community.get("agent") == uid:
+        return
+    await communities.update_one(
+        {"id": ndcId},
+        [
+            {
+                "$set": {
+                    "memberList": {
+                        "$setDifference": [{"$ifNull": ["$memberList", []]}, [uid]]
+                    }
+                }
+            },
+            {"$set": {"membersCount": {"$size": "$memberList"}}},
+        ],
+    )
+    users = db.get(table="Users")
+    await users.update_one({"id": uid}, {"$pull": {"communityList": ndcId}})
+    account = await users.find_one({"id": uid}, {"lang": 1}) or {}
+    lang = str(account.get("lang") or "en").split("-")[0].lower()
+    title, body, why = _BAN_TEXT.get(lang, _BAN_TEXT["en"])
+    name = community.get("name") or f"x{ndcId}"
+    content = body.format(name=name)
+    if reason and reason.strip() and reason.strip() != "No reason provided.":
+        content += "\n" + why.format(reason=reason.strip()[:500])
+    await db.get("x0", "Notices").insert_one(
+        {
+            "id": str(uuid4()),
+            "uid": uid,
+            "triggerId": operator,
+            "title": title.format(name=name)[:120],
+            "content": content,
+            "attachedObject": {
+                "objectType": 16,
+                "objectId": str(ndcId),
+                "ndcId": ndcId,
+            },
+            "penaltyType": 0,
+            "penaltyValue": 0,
+            "noticeType": 7,
+            "ndcId": 0,
+            "createdTime": datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+    )
 
 
 @moderation_tools.post("/x{ndcId}/s/{object_type}/{object_id}/admin")
@@ -275,7 +399,7 @@ async def admin_action(
     t1 = timestamp()
     if not request.state.session["validsession"]:
         return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
-    data = await request.json()
+    data = request.state.json_body
     db = await Database().init()
     can_do, modLevel = await check_rights(
         db, request.state.session["uid"], ndcId, only_gods=(ndcId == 0)
@@ -313,7 +437,8 @@ async def admin_action(
 
     operation = data["adminOpName"]
     value = data.get("adminOpValue")
-    reason = data.get("adminOpNote", {}).get("content", "")
+    raw_reason = data.get("adminOpNote", {}).get("content", "")
+    reason = raw_reason if isinstance(raw_reason, str) else ""
     table = db.get(f"x{ndcId}", table_name)
     history = db.get(f"x{ndcId}", "ModerationHistory")
 
@@ -476,7 +601,7 @@ async def admin_action(
 async def send_notice(request: Request, ndcId: int = 0):
     t1 = timestamp()
     uid = request.state.session["uid"]
-    data = await request.json()
+    data = request.state.json_body
 
     db = await Database().init()
     can_do, modLevel = await check_rights(db, uid, ndcId, only_gods=(ndcId == 0))
@@ -490,11 +615,17 @@ async def send_notice(request: Request, ndcId: int = 0):
         target_uid = data["uid"]
         title = data["title"]
         content = data["content"]
+        if (
+            not isinstance(target_uid, str)
+            or not isinstance(title, str)
+            or not isinstance(content, str)
+        ):
+            raise ValueError
         penalty_type = data.get("penaltyType", 0)  # 0 = warning, 1 = strike
         penalty_value = data.get("penaltyValue", 0)  # seconds for strike
         notice_type = data.get("noticeType", 7)  # 4 = strike, 7 = warning
         attached_object = data.get("attachedObject", {})
-    except KeyError:
+    except (KeyError, ValueError, TypeError):
         db.close()
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 

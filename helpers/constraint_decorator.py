@@ -2,8 +2,9 @@ from functools import wraps
 from time import time as timestamp
 
 from fastapi import Request
-from objects import Errors
+
 from helpers.database.mongo import Database
+from objects import Errors
 from objects.types import UserRole
 
 
@@ -44,6 +45,21 @@ def not_banned(check_global: bool = True):
         return wrapper
 
     return decorator
+
+
+async def blocked_between(db, a: str | None, b: str | None) -> bool:
+    """True if either account has blocked the other (global block list)."""
+    if not a or not b or a == b:
+        return False
+    rows = (
+        await db.get(table="Users")
+        .find({"id": {"$in": [a, b]}}, {"id": 1, "blockedUidList": 1})
+        .to_list(length=2)
+    )
+    by_id = {row["id"]: row for row in rows}
+    return b in (by_id.get(a, {}).get("blockedUidList") or []) or a in (
+        by_id.get(b, {}).get("blockedUidList") or []
+    )
 
 
 def not_blocked(param: str = "userId"):

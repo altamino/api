@@ -1,11 +1,11 @@
+from datetime import datetime, timedelta, timezone
 from typing import Union
+
+from helpers import stories
+from services.store import StoreService
 
 from .medialist import MediaList
 from .user import User
-from services.store import StoreService
-
-
-from datetime import datetime, timezone, timedelta
 
 
 def compute_poll_end_time(data: dict) -> str | None:
@@ -13,9 +13,18 @@ def compute_poll_end_time(data: dict) -> str | None:
     poll_duration = data.get("pollDuration")
     if not poll_timestamp or not poll_duration:
         return None
+    # A legacy/poisoned document may hold a non-number here; never 500 the feed.
+    if type(poll_timestamp) not in (int, float) or type(poll_duration) not in (
+        int,
+        float,
+    ):
+        return None
 
-    start = datetime.fromtimestamp(poll_timestamp / 1000, timezone.utc)
-    end = start + timedelta(days=poll_duration)
+    try:
+        start = datetime.fromtimestamp(poll_timestamp / 1000, timezone.utc)
+        end = start + timedelta(days=poll_duration)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
 
     if end <= datetime.now(timezone.utc):
         return None
@@ -76,6 +85,8 @@ class Blog:
         ndcId: int = 0,
         trigger_uid: Union[str, None] = None,
         xndc_users=None,
+        comment_counts=None,
+        frame_cache=None,
     ):
         if isinstance(blogId, str):
             blogs = connection.get(f"x{ndcId}", "Blogs")
@@ -89,14 +100,27 @@ class Blog:
             xndc_users = connection.get(f"x{ndcId}", "Users")
             author_data = await xndc_users.find_one({"id": data["authorId"]}) or {}
 
-        comments = connection.get(f"x{ndcId}", "Comments")
-        commentsCount = await comments.count_documents({"rootId": f"blog:{data['id']}"})
+        root_id = f"blog:{data['id']}"
+        if comment_counts is None:
+            comments = connection.get(f"x{ndcId}", "Comments")
+            commentsCount = await comments.count_documents({"rootId": root_id})
+        else:
+            commentsCount = comment_counts.get(root_id, 0)
 
         if author_data:
-            async with await StoreService.create(data["authorId"], ndcId) as svc:
-                author_data["iconFrame"] = await svc.frame_icon(
-                    author_data.get("frameId")
-                )
+            frame_id = author_data.get("frameId")
+            if not frame_id:
+                author_data["iconFrame"] = None
+            elif frame_cache is None or not isinstance(frame_id, str):
+                async with await StoreService.create(data["authorId"], ndcId) as svc:
+                    author_data["iconFrame"] = await svc.frame_icon(frame_id)
+            else:
+                from copy import deepcopy
+                key = (ndcId, data["authorId"], frame_id)
+                if key not in frame_cache:
+                    async with await StoreService.create(data["authorId"], ndcId) as svc:
+                        frame_cache[key] = await svc.frame_icon(frame_id)
+                author_data["iconFrame"] = deepcopy(frame_cache[key])
 
         if data["blogType"] == 2:
             base = {
@@ -117,7 +141,7 @@ class Blog:
             quiz_results = data.get("quizResults", {})
             user_result = quiz_results.get(trigger_uid) if trigger_uid else None
             is_author = trigger_uid is not None and trigger_uid == data.get("authorId")
-            # ответы видны автору и тем, кто уже прошёл квиз в normal-режиме
+            # Ð¾Ñ‚Ð²ÐµÑ‚Ñ‹ Ð²Ð¸Ð´Ð½Ñ‹ Ð°Ð²Ñ‚Ð¾Ñ€Ñƒ Ð¸ Ñ‚ÐµÐ¼, ÐºÑ‚Ð¾ ÑƒÐ¶Ðµ Ð¿Ñ€Ð¾ÑˆÑ‘Ð» ÐºÐ²Ð¸Ð· Ð² normal-Ñ€ÐµÐ¶Ð¸Ð¼Ðµ
             can_see_answers = is_author or bool(
                 user_result and user_result.get("normal", {}).get("isFinished")
             )
@@ -196,6 +220,20 @@ class Blog:
                 }
                 | extensions,
                 "mediaList": MediaList.List(data.get("mediaList", [])),
+                # Native global interaction reads these fields after refresh.
+                "globalVotesCount": len(data.get("upvote", []))
+                - len(data.get("downvote", []))
+                if ndcId == 0
+                else 0,
+                "globalVotedValue": (
+                    4
+                    if trigger_uid in data.get("upvote", [])
+                    else -1
+                    if trigger_uid in data.get("downvote", [])
+                    else 0
+                )
+                if ndcId == 0
+                else 0,
                 "votedValue": (
                     4
                     if trigger_uid in data.get("upvote", [])
@@ -230,7 +268,17 @@ class Blog:
                     },
                 ),
             }
+            | (
+                {"announcementSegment": data.get("announcementSegment") or "all"}
+                if ndcId == 0 and data["blogType"] == 0
+                else {}
+            )
             | quiz_extra
+            | (
+                await stories.story_info(data, connection, ndcId, trigger_uid)
+                if data["blogType"] == stories.STORY
+                else {}
+            )
             | (
                 {"content": None, "mediaList": [], "polloptList": None}
                 if fans_locked

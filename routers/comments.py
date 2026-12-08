@@ -4,13 +4,14 @@ from uuid import uuid4
 from fastapi import APIRouter, Request
 from pymongo import DESCENDING
 
-from helpers.database.models import ModelFabric, CommentSchema
-from helpers.database.mongo import Database
-from helpers.decorators.turtlelimit import TurtleTime, turtlelimiter
-from helpers.decorators.strikecheck import strike_check
-from helpers.routers.cachable import CachableRoute
-from objects import Base, Comments, Errors, User, MediaList
+from helpers.community_access import is_member
 from helpers.constraint_decorator import not_banned, not_blocked
+from helpers.database.models import CommentSchema, ModelFabric
+from helpers.database.mongo import Database
+from helpers.decorators.strikecheck import strike_check
+from helpers.decorators.turtlelimit import TurtleTime, turtlelimiter
+from helpers.routers.cachable import CachableRoute
+from objects import Base, Comments, Errors, MediaList, User
 
 comments_router = APIRouter()
 comments_router.route_class = CachableRoute
@@ -34,6 +35,8 @@ async def _get_comment_list(
     size: int,
     sort_order: int,
 ):
+    start = max(0, start)
+    size = size if 0 < size <= 100 else 25
     query = {"rootId": rootId, "parentId": None}
     comments = [
         item
@@ -127,19 +130,19 @@ async def _post_comment(
         respond_to = data.get("respondTo")
         comment_id = str(uuid4())
 
-        # Ensure proper parentId for nested replies
+        # A reply may only attach to a comment that belongs to this same root.
         parent_id = None
         if respond_to:
-            parent_comment = await comments_table.find_one({"commentId": respond_to})
-            if parent_comment:
-                parent_id = parent_comment.get("parentId") or parent_comment.get(
-                    "commentId"
-                )
-
-        if respond_to and parent_id is None:
-            parent_id = respond_to
-            # the logic is if there is respondTo, comment will be 100% a son
-            # so either we use parentId from comment we answer to or we use that comment as parent
+            if not isinstance(respond_to, str):
+                return None, Errors.InvalidRequest(lang="en")
+            parent_comment = await comments_table.find_one(
+                {"commentId": respond_to, "rootId": rootId}
+            )
+            if not parent_comment:
+                return None, Errors.DataNotExist(lang="en")
+            parent_id = parent_comment.get("parentId") or parent_comment.get(
+                "commentId"
+            )
 
         new_comment = ModelFabric.Construct(
             CommentSchema,
@@ -177,8 +180,14 @@ async def _delete_comment(
     commentId: str,
     trigger_uid: str,
     check_author_id: str,
+    expected_root: str,
 ):
-    comment = await comments_table.find_one({"commentId": commentId})
+    # The comment has to belong to the wall or the post the caller addressed:
+    # looking it up by commentId alone would let anybody delete any comment
+    # anywhere by naming their own wall in the path.
+    comment = await comments_table.find_one(
+        {"commentId": commentId, "rootId": expected_root}
+    )
     if not comment:
         return Errors.DataNotExist(lang="en")
 
@@ -186,9 +195,9 @@ async def _delete_comment(
         return Errors.NotEnoughRights(lang="en")
 
     # Delete the comment
-    await comments_table.delete_one({"commentId": commentId})
+    await comments_table.delete_one({"commentId": commentId, "rootId": expected_root})
     # Delete replies
-    await comments_table.delete_many({"parentId": commentId})
+    await comments_table.delete_many({"parentId": commentId, "rootId": expected_root})
     return None
 
 
@@ -259,6 +268,8 @@ async def _get_comment_voters(
     if comment is None:
         return {"userProfileList": []}
 
+    start = max(0, start)
+    size = size if 0 < size <= 100 else 25
     votes = comment.get("upvotes", []) + comment.get("downvotes", [])
     votes_selected = votes[start : start + size]
 
@@ -290,6 +301,8 @@ async def _get_comment_list(
     size: int,
     sort_order: int,
 ):
+    start = max(0, start)
+    size = size if 0 < size <= 100 else 25
     query = {"rootId": rootId, "parentId": None}
     comments = [
         item
@@ -404,8 +417,8 @@ async def get_blog_comment_answers(
     comments = [
         item
         async for item in comments_table.find({"parentId": commentId})
-        .skip(start)
-        .limit(size)
+        .skip(max(0, start))
+        .limit(size if 0 < size <= 100 else 25)
         .sort("createdTime", DESCENDING)
     ]
 
@@ -478,19 +491,19 @@ async def _post_comment(
         respond_to = data.get("respondTo")
         comment_id = str(uuid4())
 
-        # Ensure proper parentId for nested replies
+        # A reply may only attach to a comment that belongs to this same root.
         parent_id = None
         if respond_to:
-            parent_comment = await comments_table.find_one({"commentId": respond_to})
-            if parent_comment:
-                parent_id = parent_comment.get("parentId") or parent_comment.get(
-                    "commentId"
-                )
-
-        if respond_to and parent_id is None:
-            parent_id = respond_to
-            # the logic is if there is respondTo, comment will be 100% a son
-            # so either we use parentId from comment we answer to or we use that comment as parent
+            if not isinstance(respond_to, str):
+                return None, Errors.InvalidRequest(lang="en")
+            parent_comment = await comments_table.find_one(
+                {"commentId": respond_to, "rootId": rootId}
+            )
+            if not parent_comment:
+                return None, Errors.DataNotExist(lang="en")
+            parent_id = parent_comment.get("parentId") or parent_comment.get(
+                "commentId"
+            )
 
         new_comment = ModelFabric.Construct(
             CommentSchema,
@@ -547,14 +560,21 @@ async def post_blog_comment(
     t1 = timestamp()
     trigger_uid = request.state.session["uid"]
 
-    data = await request.json()
+    data = request.state.json_body
     try:
-        if not data["content"]:
+        if (
+            not isinstance(data, dict)
+            or not isinstance(data.get("content"), str)
+            or not data["content"]
+        ):
             raise Exception()
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
     db = await Database().init()
+    if ndcId and not await is_member(db, ndcId, trigger_uid):
+        db.close()
+        return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
     comments_table = db.get(f"x{ndcId}", "Comments")
     users_table = db.get(f"x{ndcId}", "Users")
 
@@ -598,7 +618,9 @@ async def delete_blog_comment(
     comments_table = db.get(f"x{ndcId}", "Comments")
     author_id = await _check_blog_author(db, ndcId, blogId)
 
-    error = await _delete_comment(comments_table, commentId, trigger_uid, author_id)
+    error = await _delete_comment(
+        comments_table, commentId, trigger_uid, author_id, f"blog:{blogId}"
+    )
 
     db.close()
     if error:
@@ -624,11 +646,14 @@ async def vote_blog_comment(
         return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
     trigger_uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        data = request.state.json_body
     except Exception:
         data = {}
     value = data.get("value", 0)
     db = await Database().init()
+    if ndcId and not await is_member(db, ndcId, trigger_uid):
+        db.close()
+        return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
     comments_table = db.get(f"x{ndcId}", "Comments")
     error = await _vote_comment(comments_table, commentId, trigger_uid, value)
     db.close()
@@ -754,8 +779,8 @@ async def get_user_wall_comment_answers(
     comments = [
         item
         async for item in comments_table.find({"parentId": commentId})
-        .skip(start)
-        .limit(size)
+        .skip(max(0, start))
+        .limit(size if 0 < size <= 100 else 25)
         .sort("createdTime", DESCENDING)
     ]
 
@@ -799,7 +824,7 @@ async def post_user_wall_comment(
     t1 = timestamp()
     trigger_uid = request.state.session["uid"]
 
-    data = await request.json()
+    data = request.state.json_body
     try:
         if not data["content"]:
             raise Exception()
@@ -807,6 +832,9 @@ async def post_user_wall_comment(
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
     db = await Database().init()
+    if ndcId and not await is_member(db, ndcId, trigger_uid):
+        db.close()
+        return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
     comments_table = db.get(f"x{ndcId}", "Comments")
     users_table = db.get(f"x{ndcId}", "Users")
 
@@ -833,6 +861,7 @@ async def post_user_wall_comment(
 @comments_router.delete("/g/s/user-profile/{uid}/g-comment/{commentId}")
 @comments_router.delete("/g/s/user-profile/{uid}/comment/{commentId}")
 @comments_router.delete("/x{ndcId}/s/user-profile/{uid}/comment/{commentId}")
+@not_banned()
 async def delete_user_wall_comment(
     request: Request, uid: str, commentId: str, ndcId: int = 0
 ):
@@ -845,7 +874,9 @@ async def delete_user_wall_comment(
     db = await Database().init()
     comments_table = db.get(f"x{ndcId}", "Comments")
 
-    error = await _delete_comment(comments_table, commentId, trigger_uid, uid)
+    error = await _delete_comment(
+        comments_table, commentId, trigger_uid, uid, f"profile:{uid}"
+    )
 
     db.close()
     if error:
@@ -870,7 +901,7 @@ async def vote_user_wall_comment(
     trigger_uid = request.state.session["uid"]
 
     try:
-        data = await request.json()
+        data = request.state.json_body
     except Exception:
         data = {}
     value = data.get("value", 0)

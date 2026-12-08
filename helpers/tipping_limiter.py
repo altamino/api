@@ -1,5 +1,23 @@
 from helpers.database.redis import get as get_redis
 
+# One atomic step: check the 24h block, count the tip, and set the block on the
+# 10th tip. The old read/incr/delete sequence let a burst of parallel requests
+# through and reset the counter when the block fired.
+_SCRIPT = """
+if redis.call('EXISTS', KEYS[2]) == 1 then
+    return {1, 86400}
+end
+local n = redis.call('INCR', KEYS[1])
+if n == 1 then
+    redis.call('EXPIRE', KEYS[1], 300)
+end
+if n >= 10 then
+    redis.call('SET', KEYS[2], '1', 'EX', 86400)
+    return {1, 86400}
+end
+return {0, 0}
+"""
+
 
 async def check_and_increment_tipping_limit(uid: str) -> tuple[bool, int]:
     """
@@ -7,22 +25,11 @@ async def check_and_increment_tipping_limit(uid: str) -> tuple[bool, int]:
     Returns: (is_blocked: bool, ttl_remaining_seconds: int)
     """
     redis = get_redis()
-
-    blocked_key = f"tipping_blocked:{uid}"
-    ttl = await redis.ttl(blocked_key)
-    if ttl > 0 or await redis.exists(blocked_key):
-        return True, max(ttl, 86400)
-
-    count_key = f"tipping_count:{uid}"
-    current_count = await redis.incr(count_key)
-
-    if current_count == 1:
-        await redis.expire(count_key, 300)  # 5 minutes window
-
-    if current_count >= 10:
-        # Lock for 24 hours (86400 seconds)
-        await redis.set(blocked_key, "1", ex=86400)
-        await redis.delete(count_key)
-        return True, 86400
-
-    return False, 0
+    try:
+        blocked, ttl = await redis.eval(
+            _SCRIPT, 2, f"tipping_count:{uid}", f"tipping_blocked:{uid}"
+        )
+    except Exception:
+        # Never let the limiter itself block tipping if Redis misbehaves.
+        return False, 0
+    return bool(int(blocked)), int(ttl)

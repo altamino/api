@@ -21,18 +21,16 @@ async def project_profiles(db, ndc_id, viewer_uid, profiles):
         return profiles
     table = db.get(f"x{ndc_id}", "Users")
     target_ids = list({p["uid"] for p in profiles if p.get("uid")})
-    viewer = (
-        await table.find_one({"id": viewer_uid}, {"following": 1})
-        if viewer_uid
-        else None
-    )
-    outgoing = ids((viewer or {}).get("following"))
+    if not target_ids:
+        return profiles
+    lookup_ids = list(dict.fromkeys(target_ids + ([viewer_uid] if viewer_uid else [])))
     rows = {
         row["id"]: row
         async for row in table.find(
-            {"id": {"$in": target_ids}}, {"id": 1, "following": 1}
+            {"id": {"$in": lookup_ids}}, {"id": 1, "following": 1}
         )
     }
+    outgoing = ids((rows.get(viewer_uid) or {}).get("following"))
     counts = {
         row["_id"]: row["n"]
         async for row in table.aggregate(

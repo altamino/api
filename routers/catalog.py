@@ -16,7 +16,6 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from fastapi import APIRouter, Request
 from pymongo import ASCENDING, DESCENDING
 
-from helpers.routers.cachable import CachableRoute
 from helpers.community_access import (
     is_member,
     module_config,
@@ -28,7 +27,9 @@ from helpers.community_access import (
 )
 from helpers.database.models import Community, ModelFabric
 from helpers.database.mongo import Database
+from helpers.decorators.strikecheck import strike_check
 from helpers.decorators.validauth import validauth_required
+from helpers.routers.cachable import CachableRoute
 from objects import Base, Blog, Errors, MediaList
 
 catalog = APIRouter()
@@ -103,13 +104,19 @@ async def _counted(db, ndcId: int, row: dict) -> dict:
 
 
 async def _readable(db, ndcId: int, uid) -> bool:
-    community = await db.get(table="Communities").find_one({"id": ndcId}, {"_id": 1})
-    return community is not None
+    community = await db.get(table="Communities").find_one({"id": ndcId}, {"hidden": 1})
+    if community is None:
+        return False
+    # A hidden community exposes nothing to anyone who is not an active member.
+    if community.get("hidden"):
+        return await is_member(db, ndcId, uid)
+    return True
 
 
 async def _items(
     db, ndcId: int, query: dict, start: int, size: int, uid, category: str | None = None
 ) -> list:
+    from helpers.blog_page import project_blog_page
     order = [("createdTime", DESCENDING)]
     if category:
         order.insert(0, (f"catalogPositions.{category}", ASCENDING))
@@ -121,7 +128,7 @@ async def _items(
         .skip(start)
         .limit(size)
     ]
-    return [await Blog.Info(r, db, ndcId=ndcId, trigger_uid=uid) for r in rows]
+    return await project_blog_page(db, ndcId, uid, rows)
 
 
 async def _append(db, ndcId: int, category_ids: list, item_ids: list):
@@ -405,8 +412,9 @@ async def _user_root(db, ndcId: int, uid: str | None):
 
 
 async def _pinned(db, ndcId: int, owner: str, start: int, size: int, viewer) -> list:
+    from helpers.blog_page import project_blog_page
     rows = (await profile_item_rows(db, ndcId, owner))[start : start + size]
-    return [await Blog.Info(r, db, ndcId=ndcId, trigger_uid=viewer) for r in rows]
+    return await project_blog_page(db, ndcId, viewer, rows)
 
 
 @catalog.get("/x{ndcId}/s/item-category")
@@ -549,7 +557,7 @@ async def category_previews(request: Request, ndcId: int, categoryId: str):
     db = await Database().init()
     try:
         previews = {}
-        for category in [c for c in categoryId.split(",") if c][:50]:
+        for category in [c for c in dict.fromkeys(categoryId.split(",")) if c][:50]:
             virtual = category in VIRTUAL_QUERIES
             query = VIRTUAL_QUERIES.get(category) or {"catalogCategoryIds": category}
             previews[category] = await _items(
@@ -614,11 +622,12 @@ def _category_fields(data: dict) -> dict:
 
 @catalog.post("/x{ndcId}/s/item-category")
 @validauth_required
+@strike_check
 async def create_category(request: Request, ndcId: int):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        data = request.state.json_body
         fields = _category_fields(data)
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
@@ -661,11 +670,12 @@ async def create_category(request: Request, ndcId: int):
 
 @catalog.post("/x{ndcId}/s/item-category/{categoryId}")
 @validauth_required
+@strike_check
 async def edit_category(request: Request, ndcId: int, categoryId: str):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        fields = _category_fields(await request.json())
+        fields = _category_fields(request.state.json_body)
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     db = await Database().init()
@@ -802,7 +812,7 @@ async def batch_delete_catalog_items(request: Request, ndcId: int, itemId: str):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        data = request.state.json_body
         ids = _removal_ids(data, itemId)
         if (
             not isinstance(itemId, str)
@@ -843,7 +853,7 @@ async def remove_items_from_category(request: Request, ndcId: int, categoryId: s
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        data = request.state.json_body
         ids = _removal_ids(data)
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
@@ -894,7 +904,7 @@ async def tag_item(request: Request, ndcId: int, itemId: str):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        data = request.state.json_body
     except Exception:
         data = {}
     if not isinstance(data, dict):
@@ -986,6 +996,7 @@ async def tag_item(request: Request, ndcId: int, itemId: str):
 
 @catalog.post("/x{ndcId}/s/item/{itemId}/fork")
 @validauth_required
+@strike_check
 async def fork_item(request: Request, ndcId: int, itemId: str):
     t1 = timestamp()
     uid = request.state.session["uid"]
@@ -1004,6 +1015,12 @@ async def fork_item(request: Request, ndcId: int, itemId: str):
             return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
         if not src.get("isCurated"):
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+        # A copy of a subscribers-only item would hand its paid content to the
+        # forker as the new author, so it may not be forked at all.
+        if (src.get("extensions") or {}).get("fansOnly"):
+            return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+        # Only real content metadata is copied; paid/promotional/social state is not.
+        extensions = _catalog_content_extensions(src)
         doc = ModelFabric.Construct(
             Community.Blogs,
             id=str(uuid4()),
@@ -1012,7 +1029,7 @@ async def fork_item(request: Request, ndcId: int, itemId: str):
             content=src.get("content"),
             blogType=WIKI,
             mediaList=src.get("mediaList"),
-            extensions=src.get("extensions") or {},
+            extensions=extensions,
         )
         doc["originalItemId"] = itemId
         await blogs.insert_one(dict(doc))
@@ -1048,7 +1065,7 @@ async def reorder_categories(request: Request, ndcId: int, categoryId: str):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        ids = _id_list(await request.json(), "itemCategoryIdList")
+        ids = _id_list(request.state.json_body, "itemCategoryIdList")
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     parent = None if categoryId == ROOT_ID else categoryId
@@ -1076,7 +1093,7 @@ async def reorder_category_items(request: Request, ndcId: int, categoryId: str):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        ids = _id_list(await request.json(), "itemIdList")
+        ids = _id_list(request.state.json_body, "itemIdList")
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     db = await Database().init()
@@ -1102,7 +1119,7 @@ async def move_category_items(request: Request, ndcId: int, categoryId: str):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        data = request.state.json_body
         ids = _id_list(data, "itemIdList")
         destination = str(data["destinationCategoryId"])
     except Exception:
@@ -1151,7 +1168,7 @@ async def reorder_my_items(request: Request, ndcId: int):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        data = request.state.json_body
         ids = _id_list(data, "itemIdList")
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
@@ -1215,7 +1232,7 @@ async def set_item_contributors(request: Request, ndcId: int, itemId: str):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        ids = _id_list(await request.json(), "contributorUidList")[:50]
+        ids = _id_list(request.state.json_body, "contributorUidList")[:50]
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     db = await Database().init()
@@ -1296,7 +1313,7 @@ async def submit_to_catalog(request: Request, ndcId: int):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        data = request.state.json_body
         item_id = str(data["itemId"])
         message = str(data.get("message") or "")[:2000]
     except Exception:
@@ -1423,7 +1440,7 @@ async def review_request(request: Request, ndcId: int, requestId: str):
     uid = request.state.session["uid"]
     approve = request.url.path.endswith("/approve")
     try:
-        data = await request.json()
+        data = request.state.json_body
     except Exception:
         data = {}
     if not isinstance(data, dict):

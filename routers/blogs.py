@@ -2,29 +2,34 @@ from datetime import UTC, datetime
 from re import IGNORECASE as REGEX_IGNORECASE_FLAG
 from re import escape as regex_escape
 from re import match as re_match
+from time import time
 from time import time as timestamp
 from typing import Union
 from uuid import uuid4
-from time import time
 
 from fastapi import APIRouter, Request
 from pymongo import DESCENDING
 
+from helpers import coin_ledger, stories
+from helpers.community_access import is_member
+from helpers.community_discovery import normalize_segment, resolve_segment
+from helpers.constraint_decorator import not_banned
 from helpers.database.models import Community, ModelFabric
 from helpers.database.mongo import Database
-from helpers import coin_ledger
-from helpers.tipping_limiter import check_and_increment_tipping_limit
-from helpers.decorators.turtlelimit import TurtleTime, turtlelimiter
 from helpers.decorators.strikecheck import strike_check
+from helpers.decorators.turtlelimit import TurtleTime, turtlelimiter
 from helpers.functions import calculate_page_tokens, parse_page_token
 from helpers.routers.cachable import CachableRoute
-from objects import Base, Blog, Errors, User, MediaList
+from helpers.tipping_limiter import check_and_increment_tipping_limit
+from objects import Base, Blog, Errors, MediaList, User
 from objects.types import BlogType, UserRole
 from services.store import StoreService
-from helpers.constraint_decorator import not_banned
 
 blog_methods = APIRouter()
 blog_methods.route_class = CachableRoute
+
+# A poll may not grow without bounds: every option is a document inside the post.
+MAX_POLL_OPTIONS = 20
 
 
 def _wrap_wiki_for_blog_feed(item):
@@ -63,7 +68,12 @@ async def reorder_featured_blogs(request: Request, ndcId: int, body: dict):
         return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
 
     object_id_list = body.get("objectIdList", [])
+    if not isinstance(object_id_list, list):
+        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+    object_id_list = [i for i in object_id_list if isinstance(i, str)][:500]
     base_time = body.get("timestamp", int(time() * 1000))
+    if type(base_time) is not int:
+        base_time = int(time() * 1000)
 
     db = await Database().init()
     from routers.moderation_tools import check_rights
@@ -94,6 +104,7 @@ async def get_featured_blogs(
     size: int = 25,
 ):
 
+    from helpers.blog_page import project_blog_page
     t1 = timestamp()
     size = size if 0 < size < 101 else 25
     start = parse_page_token(pageToken, start)
@@ -130,12 +141,7 @@ async def get_featured_blogs(
         .sort([("featuredType", DESCENDING), ("featuredTime", DESCENDING)])
     ]
 
-    blogList = [
-        await Blog.Info(
-            item, db, ndcId=ndcId, trigger_uid=request.state.session.get("uid")
-        )
-        for item in blogs
-    ]
+    blogList = await project_blog_page(db, ndcId, request.state.session.get('uid'), blogs)
 
     featuredList = [
         {
@@ -168,6 +174,7 @@ async def get_blog_category_list(
     start: int = 0,
     size: int = 25,
 ):
+    from helpers.blog_page import project_blog_page
     t1 = timestamp()
     size = size if 0 < size < 101 else 25
     start = parse_page_token(pageToken, start)
@@ -196,12 +203,7 @@ async def get_blog_category_list(
         .sort(sort_field, DESCENDING)
     ]
 
-    blogList = [
-        await Blog.Info(
-            item, db, ndcId=ndcId, trigger_uid=request.state.session.get("uid")
-        )
-        for item in blogs
-    ]
+    blogList = await project_blog_page(db, ndcId, request.state.session.get('uid'), blogs)
 
     db.close()
     return Base.Answer(
@@ -222,6 +224,7 @@ async def get_featured_more(
     start: int = 0,
     size: int = 25,
 ):
+    from helpers.blog_page import project_blog_page
     t1 = timestamp()
     size = size if 0 < size < 101 else 25
     start = parse_page_token(pageToken, start)
@@ -253,12 +256,7 @@ async def get_featured_more(
         .sort("createdTime", DESCENDING)
     ]
 
-    blogList = [
-        await Blog.Info(
-            item, db, ndcId=ndcId, trigger_uid=request.state.session.get("uid")
-        )
-        for item in blogs
-    ]
+    blogList = await project_blog_page(db, ndcId, request.state.session.get('uid'), blogs)
     blogList = [_wrap_wiki_for_blog_feed(item) for item in blogList]
 
     db.close()
@@ -294,6 +292,7 @@ async def get_latest_blog_posts(
     size: int = 5,
     q: Union[str, None] = None,
 ):
+    from helpers.blog_page import project_blog_page
     t1 = timestamp()
     size = size if 0 < size < 101 else 25
     start = parse_page_token(pageToken, start)
@@ -313,12 +312,7 @@ async def get_latest_blog_posts(
         .sort("createdTime", DESCENDING)
     ]
 
-    blogList = [
-        await Blog.Info(
-            item, db, ndcId=ndcId, trigger_uid=request.state.session.get("uid")
-        )
-        for item in blogs
-    ]
+    blogList = await project_blog_page(db, ndcId, request.state.session.get('uid'), blogs)
     blogList = [_wrap_wiki_for_blog_feed(item) for item in blogList]
 
     db.close()
@@ -344,6 +338,13 @@ async def get_blogs(
     start: int = 0,
     type: str | None = None,
 ):
+    if type in (
+        "external-source",
+        "external-posts-recent",
+    ) and not request.url.path.endswith("/item"):
+        from routers.acm_external import external_posts
+
+        return await external_posts(request, ndcId, q, start, size, pageToken)
     t1 = timestamp()
     size = size if 0 < size < 101 else 25
     start = parse_page_token(pageToken, start)
@@ -387,12 +388,8 @@ async def get_blogs(
             .sort("createdTime", DESCENDING)
         ]
 
-    blogList = [
-        await Blog.Info(
-            item, db, ndcId=ndcId, trigger_uid=request.state.session.get("uid")
-        )
-        for item in blogs
-    ]
+    from helpers.blog_page import project_blog_page
+    blogList = await project_blog_page(db, ndcId, request.state.session.get("uid"), blogs)
     extra = {}
     if is_wiki:
         from routers.catalog import favorites_mapping
@@ -416,42 +413,127 @@ async def get_blogs(
     )
 
 
+def _announcement_cover(info: dict) -> dict:
+    """Supply the cover required by the existing Android startup announcement UI.
+
+    Projection only: preserve stored posts and existing admin publishing clients.
+    Audience selection is handled by the announcement feed.
+    """
+    info = dict(info)
+    # The native announcement copy action reads Feed.shareURLFullPath directly.
+    # It does not request link translation before copying.
+    from uuid import UUID
+
+    blog_id = info.get("blogId")
+    try:
+        if isinstance(blog_id, str) and str(UUID(blog_id)) == blog_id.lower():
+            url = "https://altamino.top/p/" + blog_id
+            info["shareURLFullPath"] = url
+            info["shareURLShortCode"] = url
+    except ValueError:
+        pass
+    extensions = dict(info.get("extensions") or {})
+    style = dict(extensions.get("style") or {})
+
+    def image(items):
+        if not isinstance(items, list):
+            return None
+        for item in items:
+            if (
+                isinstance(item, (list, tuple))
+                and len(item) > 1
+                and item[0] == 100
+                and isinstance(item[1], str)
+                and item[1].startswith(("https://", "http://"))
+            ):
+                return list(item)
+        return None
+
+    cover = (
+        image(style.get("coverMediaList"))
+        or image(info.get("mediaList"))
+        or image(style.get("backgroundMediaList"))
+    )
+    if cover is None:
+        cover = [
+            100,
+            "https://media.altamino.top/always-static/global-background.jpg",
+            None,
+        ]
+    style["coverMediaList"] = [cover]
+    extensions["style"] = style
+    info["extensions"] = extensions
+    return info
+
+
+TEAM_AMINO_ID = "teamaltamino"
+
+
+def announcement_query(segment, exact=False):
+    query = {"blogType": 0, "status": {"$in": [0, None]}}
+    if segment == "all":
+        query["announcementSegment"] = {"$in": ["all", None]}
+    elif exact:
+        query["announcementSegment"] = segment
+    else:
+        query["announcementSegment"] = {"$in": [segment, "all", None]}
+    return query
+
+
 @blog_methods.get("/g/s/announcement")
 async def announcement(
     request: Request,
     start: int = 0,
     size: int = 25,
-    language: str = "en",
+    language: str | None = None,
     pageToken: str | None = None,
+    exact: bool = False,
 ):
+    from helpers.blog_page import project_blog_page
     t1 = timestamp()
     size = size if 0 < size < 101 else 25
-    start = parse_page_token(pageToken, start)
-
+    start = max(0, parse_page_token(pageToken, start))
     db = await Database().init()
-    table = db.get("x0", "Blogs")
-
-    blogs = [
-        item
-        async for item in table.find({"blogType": 0})
-        .skip(start)
-        .limit(size)
-        .sort("createdTime", DESCENDING)
-    ]
-
-    blogList = [
-        await Blog.Info(item, db, ndcId=0, trigger_uid=request.state.session.get("uid"))
-        for item in blogs
-    ]
-
-    db.close()
-    return Base.Answer(
-        {
-            "blogList": blogList,
-            "paging": calculate_page_tokens(start, size, blogList),
-        },
-        spent_time=timestamp() - t1,
-    )
+    try:
+        uid = request.state.session.get("uid")
+        if exact:
+            row = (
+                await db.get(table="Users").find_one(
+                    {"id": uid}, {"role": 1, "status": 1}
+                )
+                if request.state.session.get("validsession") and uid
+                else None
+            )
+            if (
+                not row
+                or row.get("status", 0) in (5, 9, 10)
+                or not UserRole.is_global_staff(row.get("role", 0))
+            ):
+                return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+            segment = "all" if language == "all" else normalize_segment(language)
+            if not segment:
+                return Errors.InvalidRequest()
+        else:
+            segment = await resolve_segment(db, uid, language, request)
+        table = db.get("x0", "Blogs")
+        query = announcement_query(segment, exact)
+        blogs = (
+            await table.find(query)
+            .sort([("createdTime", DESCENDING), ("_id", DESCENDING)])
+            .skip(start)
+            .limit(size)
+            .to_list(size)
+        )
+        blogList = [_announcement_cover(item) for item in await project_blog_page(db, 0, uid, blogs)]
+        return Base.Answer(
+            {
+                "blogList": blogList,
+                "paging": calculate_page_tokens(start, size, blogList),
+            },
+            spent_time=timestamp() - t1,
+        )
+    finally:
+        db.close()
 
 
 @blog_methods.get("/g/s/announcement/{blogId}")
@@ -464,10 +546,14 @@ async def get_announcement(
     db = await Database().init()
     table = db.get("x0", "Blogs")
 
-    blog = await table.find_one({"id": blogId})
+    blog = await table.find_one(
+        {"id": blogId, "blogType": 0, "status": {"$in": [0, None]}}
+    )
     if blog:
-        blog_info = await Blog.Info(
-            blog, db, ndcId=0, trigger_uid=request.state.session.get("uid")
+        blog_info = _announcement_cover(
+            await Blog.Info(
+                blog, db, ndcId=0, trigger_uid=request.state.session.get("uid")
+            )
         )
         db.close()
 
@@ -475,6 +561,8 @@ async def get_announcement(
             {"blog": blog_info},
             spent_time=timestamp() - t1,
         )
+    db.close()
+    return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
 
 
 @blog_methods.get("/g/s/blog/{blogId}")
@@ -511,6 +599,8 @@ async def get_blog(
         blog_info = await Blog.Info(
             blog, db, ndcId=ndcId, trigger_uid=request.state.session.get("uid")
         )
+        if ndcId == 0 and blog.get("blogType") == 0 and blog.get("status") in (0, None):
+            blog_info = _announcement_cover(blog_info)
         extra = {}
         if blog["blogType"] == 2:
             from routers.catalog import favorites_mapping
@@ -527,6 +617,13 @@ async def get_blog(
             spent_time=timestamp() - t1,
         )
 
+    if ndcId > 0 and not request.url.path.endswith("/item"):
+        from routers.acm_external import external_detail
+
+        external = await external_detail(db, request, ndcId, blogId)
+        if external:
+            db.close()
+            return Base.Answer({"blog": external}, spent_time=timestamp() - t1)
     db.close()
     return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
 
@@ -544,7 +641,7 @@ async def edit_blog(request: Request, blogId: str, ndcId: int = 0):
         return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
 
     trigger_uid = request.state.session["uid"]
-    data = await request.json()
+    data = request.state.json_body
 
     db = await Database().init()
     table = db.get(f"x{ndcId}", "Blogs")
@@ -560,11 +657,38 @@ async def edit_blog(request: Request, blogId: str, ndcId: int = 0):
         allowed = bool(await staff_level(db, ndcId, trigger_uid))
     else:
         allowed = blog["authorId"] == trigger_uid
+        if not allowed and ndcId == 0 and blog.get("blogType") == 0:
+            # official announcements belong to the AltAmino Team account: any global staff member edits them
+            editor = await db.get(table="Users").find_one(
+                {"id": trigger_uid}, {"role": 1, "status": 1}
+            )
+            allowed = bool(
+                editor
+                and editor.get("status", 0) not in (5, 9, 10)
+                and UserRole.is_global_staff(editor.get("role", 0))
+            )
     if not allowed:
         db.close()
         return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
     preparedQueries = {"modifiedTime": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    if ndcId == 0 and blog.get("blogType") == 0 and "announcementSegment" in data:
+        staff = await db.get(table="Users").find_one(
+            {"id": trigger_uid}, {"role": 1, "status": 1}
+        )
+        if (
+            not staff
+            or staff.get("status", 0) in (5, 9, 10)
+            or not UserRole.is_global_staff(staff.get("role", 0))
+        ):
+            db.close()
+            return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+        value = data["announcementSegment"]
+        segment = "all" if value == "all" else normalize_segment(value)
+        if not segment:
+            db.close()
+            return Errors.InvalidRequest()
+        preparedQueries["announcementSegment"] = segment
 
     if "title" in data:
         preparedQueries["title"] = data["title"]
@@ -573,7 +697,7 @@ async def edit_blog(request: Request, blogId: str, ndcId: int = 0):
     if "content" in data:
         preparedQueries["content"] = data["content"]
     if "mediaList" in data:
-        preparedQueries["mediaList"] = data["mediaList"]
+        preparedQueries["mediaList"] = MediaList.List(data["mediaList"])
     if data.get("taggedBlogCategoryIdList") is not None:
         from routers.blog_categories import valid_category_ids
 
@@ -591,14 +715,18 @@ async def edit_blog(request: Request, blogId: str, ndcId: int = 0):
         style = extensions.get("style", {})
         if style:
             current_style = current_extensions.get("style", {})
-            for k in [
-                "backgroundMediaList",
-                "backgroundColor",
-                "coverMediaIndexList",
-                "coverMediaList",
-            ]:
+            # Only our own media hosts are kept; foreign links are dropped.
+            for k in ("backgroundMediaList", "coverMediaList"):
                 if k in style:
-                    current_style[k] = style[k]
+                    current_style[k] = (
+                        MediaList.List(style[k]) if isinstance(style[k], list) else None
+                    )
+            if isinstance(style.get("backgroundColor"), str):
+                current_style["backgroundColor"] = style["backgroundColor"]
+            if isinstance(style.get("coverMediaIndexList"), list):
+                current_style["coverMediaIndexList"] = [
+                    i for i in style["coverMediaIndexList"] if type(i) is int
+                ][:20]
             current_extensions["style"] = current_style
 
         if "privilegeOfCommentOnPost" in extensions:
@@ -681,6 +809,8 @@ async def delete_blog(request: Request, blogId: str, ndcId: int = 0):
 
 
 # add vote to blog
+@blog_methods.post("/g/s/announcement/{blogId}/g-vote")
+@blog_methods.post("/g/s/announcement/{blogId}/vote")
 @blog_methods.post("/g/s/blog/{blogId}/vote")
 @blog_methods.post("/g/s/item/{blogId}/vote")
 @blog_methods.post("/g/s/blog/{blogId}/g-vote")
@@ -694,13 +824,29 @@ async def vote_blog(request: Request, blogId: str, ndcId: int = 0):
 
     trigger_uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        data = request.state.json_body
     except Exception:
         data = {}
+    if not isinstance(data, dict):
+        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     value = data.get("value", 4)
+    if type(value) is not int or value not in (-1, 1, 2, 3, 4):
+        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
     db = await Database().init()
+    # Voting in a community requires active membership; left (status 5) and banned
+    # members are read-only.
+    if ndcId and not await is_member(db, ndcId, trigger_uid):
+        db.close()
+        return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
     table = db.get(f"x{ndcId}", "Blogs")
+
+    target = await table.find_one(
+        {"id": blogId, "status": {"$nin": [5, 9, 10]}}, {"id": 1}
+    )
+    if not target:
+        db.close()
+        return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
 
     # upvote
     if value in [1, 2, 3, 4]:
@@ -729,6 +875,8 @@ async def vote_blog(request: Request, blogId: str, ndcId: int = 0):
 
 
 @blog_methods.delete("/g/s/blog/{blogId}/g-vote")
+@blog_methods.delete("/g/s/announcement/{blogId}/g-vote")
+@blog_methods.delete("/g/s/announcement/{blogId}/vote")
 @blog_methods.delete("/g/s/blog/{blogId}/vote")
 @blog_methods.delete("/g/s/item/{blogId}/vote")
 @blog_methods.delete("/x{ndcId}/s/blog/{blogId}/vote")
@@ -804,7 +952,7 @@ async def post_blog(request: Request, ndcId: int = 0):
     t1 = timestamp()
     trigger_uid = request.state.session["uid"]
 
-    data = await request.json()
+    data = request.state.json_body
     try:
         is_wiki = request.url.path.endswith("/item")
         blog_type = 2 if is_wiki else data["type"]
@@ -853,13 +1001,20 @@ async def post_blog(request: Request, ndcId: int = 0):
 
         if await club_enabled(db, ndcId, trigger_uid):
             useful_extensions["fansOnly"] = True
-    for k in [
-        "backgroundMediaList",
-        "backgroundColor",
-        "coverMediaIndexList",
-        "coverMediaList",
-    ]:
-        useful_extensions["style"].update({k: style.get(k)})
+    # Only our own media hosts are kept; foreign links are dropped.
+    style_out = {}
+    if isinstance(style.get("backgroundColor"), str):
+        style_out["backgroundColor"] = style["backgroundColor"]
+    for k in ("backgroundMediaList", "coverMediaList"):
+        if k in style:
+            style_out[k] = (
+                MediaList.List(style[k]) if isinstance(style[k], list) else None
+            )
+    if isinstance(style.get("coverMediaIndexList"), list):
+        style_out["coverMediaIndexList"] = [
+            i for i in style["coverMediaIndexList"] if type(i) is int
+        ][:20]
+    useful_extensions["style"] = style_out
 
     blogId = str(uuid4())
     blog_data = ModelFabric.Construct(
@@ -869,11 +1024,28 @@ async def post_blog(request: Request, ndcId: int = 0):
         title=title,
         content=content,
         blogType=blog_type,
-        mediaList=data.get("mediaList"),
+        mediaList=MediaList.List(data.get("mediaList") or []),
         extensions=useful_extensions,
     )
+    if ndcId == 0 and blog_type == 0:
+        value = data.get("announcementSegment", "all")
+        segment = "all" if value == "all" else normalize_segment(value)
+        if not segment:
+            db.close()
+            return Errors.InvalidRequest()
+        blog_data["announcementSegment"] = segment
+        team = await db.get(table="Users").find_one(
+            {"aminoId": TEAM_AMINO_ID, "status": {"$in": [0, None]}}, {"id": 1}
+        )
+        if team:  # official announcements always come from the AltAmino Team account
+            blog_data["authorId"] = team["id"]
+            blog_data["postedBy"] = trigger_uid
     if "durationInDays" in data:
-        blog_data["pollDuration"] = data["durationInDays"]
+        duration = data["durationInDays"]
+        if type(duration) is not int or not 1 <= duration <= 365:
+            db.close()
+            return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+        blog_data["pollDuration"] = duration
         blog_data["pollTimestamp"] = int(timestamp() * 1000)
     if "polloptList" in data:
         blog_data["pollOptions"] = [
@@ -967,8 +1139,10 @@ async def tip_blog(request: Request, blogId: str, ndcId: int = 0):
     trigger_uid = request.state.session["uid"]
 
     try:
-        data = await request.json()
-        coins = float(data.get("coins", 0))
+        data = request.state.json_body
+        coins = data.get("coins", 0)
+        if type(coins) is not int:
+            raise ValueError
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
@@ -990,6 +1164,11 @@ async def tip_blog(request: Request, blogId: str, ndcId: int = 0):
         db.close()
         return Errors.NotEnoughCoins(timestamp() - t1, lang=request.state.lang)
 
+    # Tipping a community post requires active membership (left/banned are read-only).
+    if ndcId and not await is_member(db, ndcId, trigger_uid):
+        db.close()
+        return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+
     blogs_table = db.get(f"x{ndcId}", "Blogs")
     blog = await blogs_table.find_one({"id": blogId})
     if blog is None:
@@ -997,6 +1176,39 @@ async def tip_blog(request: Request, blogId: str, ndcId: int = 0):
         return Errors.DataNotExist(spent_time=timestamp() - t1, lang=request.state.lang)
 
     author_uid = blog.get("authorId")
+
+    if author_uid == trigger_uid:
+        db.close()
+        return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+
+    # Idempotency: a retried request with the same transactionId must not tip twice.
+    _ctx = data.get("tippingContext")
+    _raw_tx = _ctx.get("transactionId") if isinstance(_ctx, dict) else None
+    transaction_id = (
+        _raw_tx
+        if isinstance(_raw_tx, str) and 0 < len(_raw_tx) <= 200
+        else str(uuid4())
+    )
+    marker = await db.get(table="TipTransactions").update_one(
+        {"_id": transaction_id},
+        {
+            "$setOnInsert": {
+                "uid": trigger_uid,
+                "objectId": blogId,
+                "ndcId": ndcId,
+                "coins": coins,
+                "createdAt": int(timestamp()),
+            }
+        },
+        upsert=True,
+    )
+    if marker.upserted_id is None:
+        current = await blogs_table.find_one({"id": blogId}, {"tipInfo": 1})
+        db.close()
+        return Base.Answer(
+            {"tipInfo": (current or {}).get("tipInfo", {})},
+            spent_time=timestamp() - t1,
+        )
 
     # Deduct from sender (only if the balance still covers it) and credit author
     if author_uid:
@@ -1121,10 +1333,22 @@ async def get_blog_tiped_users_summary(
     g_table = connection.get(table="Users")
 
     tipped_user_list = []
+    local_rows, global_rows = {}, {}
+    page_ids = list(dict.fromkeys(e["uid"] for e in page if isinstance(e.get("uid"), str) and e["uid"]))
+    for offset in range(0, len(page_ids), 128):
+        query = {"id": {"$in": page_ids[offset:offset + 128]}}
+        async for user in ndc_users.find(query):
+            local_rows.setdefault(user["id"], user)
+        async for user in g_table.find(query, {"id": 1, "tagList": 1, "isPaidSubscriber": 1,
+                                                "isTeamMember": 1, "isVerified": 1, "status": 1}):
+            global_rows.setdefault(user["id"], user)
     for entry in page:
         uid = entry.get("uid")
-        row = await ndc_users.find_one({"id": uid})
-        global_row = await g_table.find_one({"id": uid})
+        if not isinstance(uid, str):
+            continue
+        row = local_rows.get(uid)
+        row = dict(row) if row is not None else None
+        global_row = global_rows.get(uid)
         if row is None or global_row is None:
             continue
 
@@ -1139,8 +1363,10 @@ async def get_blog_tiped_users_summary(
         if global_row.get("status", 0) in [9, 10]:
             row["status"] = global_row["status"]
 
-        async with await StoreService.create(uid, ndcId) as svc:
-            row["iconFrame"] = await svc.frame_icon(row.get("frameId"))
+        row["iconFrame"] = None
+        if row.get("frameId"):
+            async with await StoreService.create(uid, ndcId) as svc:
+                row["iconFrame"] = await svc.frame_icon(row.get("frameId"))
 
         tipper_user = User.GetUserInfo(
             row,
@@ -1209,18 +1435,26 @@ async def submit_quiz_result(request: Request, blogId: str, ndcId: int = 0):
         return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
 
     trigger_uid = request.state.session["uid"]
-    data = await request.json()
+    data = request.state.json_body
     mode = data.get("mode", 0)  # 0 = normal, 1 = hell
     answer_list = data.get("quizAnswerList", [])
 
     db = await Database().init()
+    if ndcId and not await is_member(db, ndcId, trigger_uid):
+        db.close()
+        return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
     table = db.get(f"x{ndcId}", "Blogs")
     blog = await table.find_one({"id": blogId})
-    if not blog or blog.get("blogType") != BlogType.Quiz:
+    if not blog or blog.get("blogType") not in (BlogType.Quiz, stories.STORY):
         db.close()
         return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
 
-    questions = {q["quizQuestionId"]: q for q in blog.get("quizQuestionList", [])}
+    quiz_list = (
+        stories.quiz_questions(blog)
+        if blog["blogType"] == stories.STORY
+        else blog.get("quizQuestionList", [])
+    )
+    questions = {q["quizQuestionId"]: q for q in quiz_list}
     total_questions = len(questions)
     correct_count = 0
 
@@ -1310,7 +1544,7 @@ async def get_quiz_result_ranking(
     db = await Database().init()
     table = db.get(f"x{ndcId}", "Blogs")
     blog = await table.find_one({"id": blogId})
-    if not blog or blog.get("blogType") != BlogType.Quiz:
+    if not blog or blog.get("blogType") not in (BlogType.Quiz, stories.STORY):
         db.close()
         return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
 
@@ -1325,8 +1559,13 @@ async def get_quiz_result_ranking(
 
     users_table = db.get(f"x{ndcId}", "Users")
     ranking_list = []
+    user_rows = {}
+    page_ids = list(dict.fromkeys(uid for uid, _ in page))
+    if page_ids:
+        async for user in users_table.find({"id": {"$in": page_ids}}):
+            user_rows.setdefault(user["id"], user)
     for uid, res in page:
-        user_row = await users_table.find_one({"id": uid})
+        user_row = user_rows.get(uid)
         if not user_row:
             continue
         author_info = User.GetUserInfo(user_row, ndcId=ndcId, triggerUserId=trigger_uid)
@@ -1446,6 +1685,7 @@ async def get_quiz_best(
     start: int = 0,
     size: int = 25,
 ):
+    from helpers.blog_page import project_blog_page
     t1 = timestamp()
     size = size if 0 < size < 101 else 25
     start = parse_page_token(pageToken, start)
@@ -1463,12 +1703,7 @@ async def get_quiz_best(
         .sort("quizPlayedTimes", DESCENDING)
     ]
 
-    blogList = [
-        await Blog.Info(
-            item, db, ndcId=ndcId, trigger_uid=request.state.session.get("uid")
-        )
-        for item in blogs
-    ]
+    blogList = await project_blog_page(db, ndcId, request.state.session.get('uid'), blogs)
 
     db.close()
     return Base.Answer(
@@ -1489,6 +1724,7 @@ async def get_quiz_trending(
     start: int = 0,
     size: int = 25,
 ):
+    from helpers.blog_page import project_blog_page
     t1 = timestamp()
     size = size if 0 < size < 101 else 25
     start = parse_page_token(pageToken, start)
@@ -1504,12 +1740,7 @@ async def get_quiz_trending(
         .sort("createdTime", DESCENDING)
     ]
 
-    blogList = [
-        await Blog.Info(
-            item, db, ndcId=ndcId, trigger_uid=request.state.session.get("uid")
-        )
-        for item in blogs
-    ]
+    blogList = await project_blog_page(db, ndcId, request.state.session.get('uid'), blogs)
 
     db.close()
     return Base.Answer(
@@ -1524,8 +1755,11 @@ async def get_quiz_trending(
 # poll
 
 
+@blog_methods.post("/g/s/blog/{blogId}/poll/option/{optionId}/g-vote")
+@blog_methods.post("/x{ndcId}/s/blog/{blogId}/poll/option/{optionId}/g-vote")
 @blog_methods.post("/g/s/blog/{blogId}/poll/option/{optionId}/vote")
 @blog_methods.post("/x{ndcId}/s/blog/{blogId}/poll/option/{optionId}/vote")
+@not_banned()
 async def vote_poll_option(
     request: Request, blogId: str, optionId: str, ndcId: int = 0
 ):
@@ -1535,35 +1769,54 @@ async def vote_poll_option(
 
     trigger_uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        data = request.state.json_body
     except Exception:
         data = {}
+    if not isinstance(data, dict):
+        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     value = data.get("value", 1)
+    if type(value) is not int or value not in (-1, 0, 1, 2, 3, 4):
+        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
     db = await Database().init()
+    if ndcId and not await is_member(db, ndcId, trigger_uid):
+        db.close()
+        return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
     table = db.get(f"x{ndcId}", "Blogs")
     blog = await table.find_one({"id": blogId})
-    if not blog or "pollOptions" not in blog:
+    if (
+        not blog
+        or blog.get("status", 0) in (5, 9, 10)
+        or not isinstance(blog.get("pollOptions"), list)
+    ):
         db.close()
         return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
 
     options = blog.get("pollOptions", [])
-    target = next((o for o in options if o.get("polloptId") == optionId), None)
-    if target is None:
+    if any(not isinstance(option, dict) for option in options):
+        db.close()
+        return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
+    if not any(o.get("polloptId") == optionId for o in options):
         db.close()
         return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
 
+    # One choice per account. Each change is a single atomic operator, so two
+    # people voting at the same time no longer overwrite each other's vote
+    # (the old code rewrote the whole pollOptions array from a stale read).
     if value > 0:
-        for opt in options:
-            if trigger_uid in opt.get("voted", []):
-                opt["voted"].remove(trigger_uid)
-        if trigger_uid not in target["voted"]:
-            target["voted"].append(trigger_uid)
+        await table.update_one(
+            {"id": blogId},
+            {"$pull": {"pollOptions.$[].voted": trigger_uid}},
+        )
+        await table.update_one(
+            {"id": blogId, "pollOptions.polloptId": optionId},
+            {"$addToSet": {"pollOptions.$.voted": trigger_uid}},
+        )
     else:
-        if trigger_uid in target.get("voted", []):
-            target["voted"].remove(trigger_uid)
-
-    await table.update_one({"id": blogId}, {"$set": {"pollOptions": options}})
+        await table.update_one(
+            {"id": blogId},
+            {"$pull": {"pollOptions.$[].voted": trigger_uid}},
+        )
 
     updated_blog = await table.find_one({"id": blogId})
     blog_info = await Blog.Info(updated_blog, db, ndcId=ndcId, trigger_uid=trigger_uid)
@@ -1581,9 +1834,9 @@ async def add_poll_option(request: Request, blogId: str, ndcId: int = 0):
         return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
 
     trigger_uid = request.state.session["uid"]
-    data = await request.json()
+    data = request.state.json_body
     title = data.get("title")
-    if not title:
+    if not isinstance(title, str) or not 1 <= len(title) <= 200:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
     db = await Database().init()
@@ -1593,19 +1846,46 @@ async def add_poll_option(request: Request, blogId: str, ndcId: int = 0):
         db.close()
         return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
 
+    # Only the author of a poll may add options to it.
+    if blog.get("blogType") != BlogType.Vote or blog.get("authorId") != trigger_uid:
+        db.close()
+        return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+
+    options = blog.get("pollOptions")
+    if options is not None and not isinstance(options, list):
+        db.close()
+        return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
+    if len(options or []) >= MAX_POLL_OPTIONS:
+        db.close()
+        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+
     new_option = {
         "polloptId": str(uuid4()),
         "type": data.get("type", 0),
         "status": 0,
         "title": title,
         "mediaList": MediaList.List(data.get("mediaList", [])),
-        "voted": [trigger_uid],
+        # Adding an option is not a vote: the author may vote for it separately.
+        "voted": [],
     }
 
-    await table.update_one(
-        {"id": blogId},
+    # The option count is part of the filter, so parallel requests cannot
+    # push the post past the limit.
+    result = await table.update_one(
+        {
+            "id": blogId,
+            "authorId": trigger_uid,
+            "blogType": BlogType.Vote,
+            "$or": [
+                {"pollOptions": {"$exists": False}},
+                {"pollOptions": {"$size": {"$lt": MAX_POLL_OPTIONS}}},
+            ],
+        },
         {"$push": {"pollOptions": new_option}},
     )
+    if result.modified_count != 1:
+        db.close()
+        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
     updated_blog = await table.find_one({"id": blogId})
     blog_info = await Blog.Info(updated_blog, db, ndcId=ndcId, trigger_uid=trigger_uid)
@@ -1647,3 +1927,130 @@ async def get_poll_options_joined(
         },
         spent_time=timestamp() - t1,
     )
+
+
+# ================================================================== following feed, quiz chaining and pending poll
+# options (merged from gap_misc / gap_ios)
+
+
+@blog_methods.get("/x{ndcId}/s/feed/blog-following")
+@blog_methods.get("/g/s/feed/blog-following")
+async def feed_following(
+    request: Request,
+    ndcId: int = 0,
+    start: int = 0,
+    size: int = 25,
+    pageToken: str | None = None,
+):
+    """Newest posts from the members you follow in this community."""
+    t1 = timestamp()
+    uid = request.state.session.get("uid")
+    if not request.state.session.get("validsession") or not uid:
+        return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
+    size = size if 0 < size <= 100 else 25
+    start = parse_page_token(pageToken, start)
+    db = await Database().init()
+    try:
+        me = (
+            await db.get(f"x{ndcId}", "Users").find_one({"id": uid}, {"following": 1})
+            or {}
+        )
+        following = me.get("following") or []
+        following = (
+            list(following.keys()) if isinstance(following, dict) else list(following)
+        )
+        blog_list = []
+        if following:
+            cursor = (
+                db.get(f"x{ndcId}", "Blogs")
+                .find(
+                    {
+                        "authorId": {"$in": following[:5000]},
+                        "status": {"$nin": [9, 10]},
+                        "catalogSourceItemId": {"$exists": False},
+                    }
+                )
+                .sort("createdTime", DESCENDING)
+                .skip(start)
+                .limit(size)
+            )
+            blog_list = [
+                await Blog.Info(item, db, ndcId=ndcId, trigger_uid=uid)
+                async for item in cursor
+            ]
+        return Base.Answer(
+            {
+                "blogList": blog_list,
+                "paging": calculate_page_tokens(start, size, blog_list),
+            },
+            spent_time=timestamp() - t1,
+        )
+    finally:
+        db.close()
+
+
+@blog_methods.get("/g/s/feed/blog")
+@blog_methods.get("/x{ndcId}/s/feed/blog")
+async def feed_blog(
+    request: Request,
+    ndcId: int = 0,
+    pageToken: str | None = None,
+    start: int = 0,
+    size: int = 25,
+):
+    return await get_latest_blog_posts(
+        request=request, ndcId=ndcId, pageToken=pageToken, start=start, size=size
+    )
+
+
+@blog_methods.get("/x{ndcId}/s/blog/{blogId}/quiz/next")
+@blog_methods.get("/g/s/blog/{blogId}/quiz/next")
+async def quiz_next(request: Request, blogId: str, ndcId: int = 0):
+    """'Next quiz' after a result: another live quiz of the same community, newest first, a bit shuffled."""
+    from random import choice
+
+    t1 = timestamp()
+    uid = request.state.session.get("uid")
+    db = await Database().init()
+    try:
+        cursor = (
+            db.get(f"x{ndcId}", "Blogs")
+            .find(
+                {
+                    "type": BlogType.Quiz,
+                    "id": {"$ne": blogId},
+                    "status": {"$nin": [9, 10]},
+                }
+            )
+            .sort("createdTime", DESCENDING)
+            .limit(20)
+        )
+        quizzes = [q async for q in cursor]
+        if not quizzes:
+            cursor = (
+                db.get(f"x{ndcId}", "Blogs")
+                .find(
+                    {
+                        "blogType": BlogType.Quiz,
+                        "id": {"$ne": blogId},
+                        "status": {"$nin": [9, 10]},
+                    }
+                )
+                .sort("createdTime", DESCENDING)
+                .limit(20)
+            )
+            quizzes = [q async for q in cursor]
+        if not quizzes:
+            return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
+        blog = await Blog.Info(choice(quizzes[:8]), db, ndcId=ndcId, trigger_uid=uid)
+        return Base.Answer({"blog": blog}, spent_time=timestamp() - t1)
+    finally:
+        db.close()
+
+
+@blog_methods.get("/x{ndcId}/s/blog/{blogId}/poll/options-pending")
+@blog_methods.get("/g/s/blog/{blogId}/poll/options-pending")
+async def poll_options_pending(request: Request, blogId: str, ndcId: int = 0):
+    """Member-suggested poll options awaiting the author: AltAmino adds options directly, so none wait."""
+    t1 = timestamp()
+    return Base.Answer({"polloptList": [], "paging": {}}, spent_time=timestamp() - t1)

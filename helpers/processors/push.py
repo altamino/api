@@ -33,32 +33,74 @@ class PushProcessor:
 
     TOKEN_LIFETIME = 60 * 55
     SEND_URL = "https://fcm.googleapis.com/v1/projects/{}/messages:send"
+    MAX_DEVICES = 10
 
     @staticmethod
     async def Register(uid: str | None, data: dict) -> None:
-        if not data.get("deviceToken"):
+        # Registration requires a session: an anonymous caller must not be able to
+        # plant device tokens.
+        if not uid:
+            return
+        token = data.get("deviceToken")
+        if not isinstance(token, str) or not token.strip():
             return
 
-        document = ModelFabric.Construct(
-            Global.Devices,
-            deviceToken=data["deviceToken"],
-            deviceTokenType=data.get("deviceTokenType", 1),
-            uid=uid,
-            deviceId=data.get("deviceID"),
-            locale=data.get("locale"),
-            systemPushEnabled=data.get("systemPushEnabled", True),
-        )
-
         db = await Database().init()
-        await db.get(table="Devices").update_one(
-            {"deviceToken": document["deviceToken"]},
-            {
-                "$set": document,
-                "$setOnInsert": {"createdTime": document.pop("createdTime")},
-            },
-            upsert=True,
-        )
-        db.close()
+        try:
+            devices = db.get(table="Devices")
+            existing = await devices.find_one({"deviceToken": token}, {"uid": 1})
+            if existing and existing.get("uid") and existing["uid"] != uid:
+                # Never take over another account's device token.
+                return
+            if not existing and (
+                await devices.count_documents({"uid": uid}) >= PushProcessor.MAX_DEVICES
+            ):
+                return
+
+            document = ModelFabric.Construct(
+                Global.Devices,
+                deviceToken=token,
+                deviceTokenType=data.get("deviceTokenType", 1),
+                uid=uid,
+                deviceId=data.get("deviceID"),
+                locale=data.get("locale"),
+                systemPushEnabled=data.get("systemPushEnabled", True),
+            )
+            await devices.update_one(
+                {"deviceToken": document["deviceToken"]},
+                {
+                    "$set": document,
+                    "$setOnInsert": {"createdTime": document.pop("createdTime")},
+                },
+                upsert=True,
+            )
+        finally:
+            db.close()
+
+    @staticmethod
+    async def RemoveDeviceForUser(uid: str | None, device_id: str | None) -> None:
+        """Drop the account's device(s) on logout; device_id narrows it to one."""
+        if not uid:
+            return
+        db = await Database().init()
+        try:
+            query = {"uid": uid}
+            if isinstance(device_id, str) and device_id:
+                query["deviceId"] = device_id
+            await db.get(table="Devices").delete_many(query)
+        finally:
+            db.close()
+
+    @staticmethod
+    async def RemoveAllForUser(uid: str | None) -> None:
+        """Drop every device of the account (ban, delete)."""
+        if not uid:
+            return
+        db = await Database().init()
+        try:
+            await db.get(table="Devices").delete_many({"uid": uid})
+        finally:
+            db.close()
 
     @staticmethod
     async def Token() -> str | None:

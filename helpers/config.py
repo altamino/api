@@ -1,4 +1,13 @@
+import logging
 from os import environ
+
+
+def _env_bool(name: str, default) -> bool:
+    """Parse a boolean env var. "0", "false", "no", "off" are False, not True."""
+    value = environ.get(name)
+    if value is None:
+        return bool(default)
+    return value.strip().lower() in ("1", "true", "yes", "on")
 
 
 class Config:
@@ -31,12 +40,18 @@ class Config:
 
     # maximums settings (optional to configure)
     MAX_FILE_SIZE = int(environ.get("MAX_FILE_SIZE", 5000000))
+    # Images get their own (larger) ceiling; base64 length is 4/3 of the bytes.
+    MAX_IMAGE_FILE_SIZE = 20 * 1024 * 1024
+    MAX_IMAGE_BASE64_SIZE = 4 * ((MAX_IMAGE_FILE_SIZE + 2) // 3)
     MAX_TEXT_SIZE = int(environ.get("MAX_TEXT_SIZE", 2000))
+    # hard ceiling for any request body (videos are the largest legit payload)
+    MAX_REQUEST_BODY = int(environ.get("MAX_REQUEST_BODY", 32 * 1024 * 1024))
+    # max seconds a single activity report may credit (bounded by real elapsed time)
+    ACTIVE_REPORT_MAX_INTERVAL = int(environ.get("ACTIVE_REPORT_MAX_INTERVAL", 300))
 
     # email settings (optional but required if ENABLE_EMAIL is True and if its prod server)
-    ENABLE_EMAIL = bool(
-        environ.get("ENABLE_EMAIL", 1)
-    )  # if disabled, any code can be used + no email will be sended
+    ENABLE_EMAIL = _env_bool("ENABLE_EMAIL", True)
+    # if disabled, any code can be used + no email will be sended
     SMTP_SERVER = environ.get("SMTP_SERVER")
     SMTP_PORT = environ.get("SMTP_PORT")
     SMTP_USER = environ.get("SMTP_USER")
@@ -54,6 +69,9 @@ class Config:
     FERNET_KEY = environ.get("FERNET_KEY")
     PASSWORD_SALT = environ.get("PASSWORD_SALT")
 
+    # lifetime of the legacy "31" silent-login secret (days)
+    SECRET_TTL_DAYS = int(environ.get("SECRET_TTL_DAYS", 90))
+
     # domains and url (required)
     API_DOMAIN = environ.get("API_DOMAIN")
     API_BASE_URL = environ.get("API_BASE_URL", f"https://{API_DOMAIN}")
@@ -66,22 +84,40 @@ class Config:
     WS_ADMIN_VERIFY = environ.get("WS_ADMIN_VERIFY")
 
     # turtlelimit (optional but by default enabled)
-    ENABLE_TURTLELIMIT = environ.get("ENABLE_TURTLELIMIT", 1)
+    ENABLE_TURTLELIMIT = _env_bool("ENABLE_TURTLELIMIT", True)
     TURNSTILE_TOKEN = environ.get("TURNSTILE_TOKEN")
 
     # bbnonsfw (optional but by default disabled)
-    ENABLE_BBNONSFW = environ.get("ENABLE_BBNONSFW", 0)
+    ENABLE_BBNONSFW = _env_bool("ENABLE_BBNONSFW", False)
     BBNONSFW_API_KEY = environ.get("BBNONSFW_API_KEY")
     BBNONSFW_API_URL = environ.get("BBNONSFW_API_URL")
 
     # bbnospam (optional but by default disabled)
     # not implemented yet but in future will, so.. just boilerplate code
-    ENABLE_BBNOSPAM = environ.get("ENABLE_BBNOSPAM", 0)
+    ENABLE_BBNOSPAM = _env_bool("ENABLE_BBNOSPAM", False)
     BBNOSPAM_API_KEY = environ.get("BBNOSPAM_API_KEY")
     BBNOSPAM_API_URL = environ.get("BBNOSPAM_API_URL")
 
     # FCM push notifications (optional but by default disabled)
-    ENABLE_PUSH = environ.get("ENABLE_PUSH", 0)
+    ENABLE_PUSH = _env_bool("ENABLE_PUSH", False)
     FCM_SERVICE_ACCOUNT = environ.get("FCM_SERVICE_ACCOUNT")
 
     AGORA_ADMIN_ONLY_MODE = environ.get("AGORA_ADMIN_ONLY_MODE", "0") == "1"
+
+    @classmethod
+    def validate(cls) -> None:
+        """Fail fast on a configuration that silently weakens password hashing.
+
+        Blake() uses PASSWORD_SALT as the hash key. If it is missing the key is
+        None and every password hash becomes unkeyed: anyone holding the database
+        could crack passwords without any secret at all.
+        """
+        if not cls.PASSWORD_SALT:
+            raise RuntimeError(
+                "PASSWORD_SALT is not set. Password hashes would be unkeyed; "
+                "set PASSWORD_SALT in the environment before starting."
+            )
+        if len(cls.PASSWORD_SALT) < 16:
+            logging.getLogger(__name__).warning(
+                "PASSWORD_SALT is shorter than 16 characters; use a long random value."
+            )

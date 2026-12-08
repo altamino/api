@@ -1,6 +1,8 @@
-from orjson import dumps, loads
-from .cache import CacheProcessor
 from secrets import token_urlsafe
+
+from orjson import dumps, loads
+
+from .cache import CacheProcessor
 
 
 class SessionProcessor:
@@ -121,15 +123,27 @@ class SessionProcessor:
         """
         end all sessions of the user (logout everywhere, ban, password change).
         Returns how many sessions were deleted.
+
+        Done in one atomic Lua step: read the token set and delete every token
+        plus the set, so a session created concurrently cannot survive.
         """
-        tokens = await CacheProcessor.SetMembers(
-            user_id, SessionProcessor.USER_INDEX_PREFIX
+        from helpers.database.redis import get as get_redis
+
+        script = (
+            "local idx = KEYS[1] "
+            "local prefix = ARGV[1] "
+            "local tokens = redis.call('SMEMBERS', idx) "
+            "for i = 1, #tokens do redis.call('DEL', prefix .. tokens[i]) end "
+            "redis.call('DEL', idx) "
+            "return #tokens"
         )
-
-        count = 0
-        for token in tokens:
-            result = await CacheProcessor.Delete(token, SessionProcessor.PREFIX)
-            count += int(bool(result or 0))
-
-        await CacheProcessor.Delete(user_id, SessionProcessor.USER_INDEX_PREFIX)
-        return count
+        try:
+            removed = await get_redis().eval(
+                script,
+                1,
+                SessionProcessor.USER_INDEX_PREFIX + str(user_id),
+                SessionProcessor.PREFIX,
+            )
+        except Exception:
+            return 0
+        return int(removed or 0)

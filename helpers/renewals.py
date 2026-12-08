@@ -15,7 +15,7 @@ import os
 from contextlib import asynccontextmanager
 from datetime import timedelta
 
-from helpers import coin_ledger
+from helpers import admin_plus, coin_ledger
 from helpers.fan_access import utcnow
 
 log = logging.getLogger(__name__)
@@ -29,7 +29,12 @@ SWEEP_SECONDS = 60
 async def renew_amino_plus(db, user: dict) -> dict:
     """Process one coin-paid Amino+ account; returns the up-to-date user row."""
     users = db.get(table="Users")
+    user = await admin_plus.expire(db, user)
     plan = user.get("aminoPlus") or {}
+    if plan.get("source") == "google":
+        from helpers import google_play
+
+        return await google_play.refresh_plus(db, user)
     expires = plan.get("expiresAt")
     if (
         plan.get("source") != "coins"
@@ -62,16 +67,23 @@ async def renew_amino_plus(db, user: dict) -> dict:
             )
             return await users.find_one({"id": user["id"]}) or user
     # no auto-renew or not enough coins: the membership ends (manual grants never carry source "coins")
-    await users.update_one(
+    ended = await users.update_one(
         {"id": user["id"], "aminoPlus.source": "coins", "aminoPlus.expiresAt": expires},
-        {
-            "$set": {
-                "isPaidSubscriber": False,
-                "aminoPlus.source": "coins_expired",
-                "aminoPlus.autoRenew": False,
-            }
-        },
+        [
+            {
+                "$set": {
+                    "aminoPlus.source": "coins_expired",
+                    "aminoPlus.autoRenew": False,
+                }
+            },
+            {"$set": {"isPaidSubscriber": admin_plus.effective_expr(now)}},
+        ],
     )
+    if ended.modified_count:
+        try:
+            await admin_plus.cleanup(db, user["id"])
+        except Exception:
+            log.exception("invisible frame cleanup failed (uid=%s)", user.get("id"))
     return await users.find_one({"id": user["id"]}) or user
 
 
@@ -86,7 +98,11 @@ async def renew_fan_subscription(db, sub: dict) -> dict | None:
     club = await db.get(table="FanClubs").find_one(
         {"ndcId": sub["ndcId"], "creatorUid": sub["creatorUid"], "enabled": True}
     )
-    fee = int((club or {}).get("monthlyFee") or 0)
+    # Charge the price the fan actually subscribed at, not the current (possibly
+    # raised) club fee.
+    fee = int(sub.get("price") or 0)
+    if not fee:
+        fee = int((club or {}).get("monthlyFee") or 0)
     now = utcnow()
     charged = False
     if club and fee > 0:
@@ -149,11 +165,12 @@ async def sweep_once():
     db = await Database().init()
     try:
         now = utcnow()
+        await admin_plus.sweep(db)
         async for user in (
             db.get(table="Users")
             .find(
                 {
-                    "aminoPlus.source": "coins",
+                    "aminoPlus.source": {"$in": ["coins", "google"]},
                     "isPaidSubscriber": True,
                     "aminoPlus.expiresAt": {"$lte": now},
                 }

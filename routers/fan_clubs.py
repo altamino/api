@@ -1,12 +1,3 @@
-"""Fan clubs (com.narvii.influencer, APK 3.4): leaders grant a member a club with a monthly fee,
-members subscribe with coins for 30 days, and subscribers-only posts require an active subscription.
-
-Global collections: FanClubs {ndcId, creatorUid, monthlyFee, enabled},
-FanSubscriptions {ndcId, creatorUid, fanUid, activeFrom, lastRenewedAt, expiresAt, isAutoRenew},
-FanPayments {transactionId, ndcId, creatorUid, fanUid, coins} (idempotency of a payment).
-Automatic renewal is only stored as a preference; there is no background renewal job.
-"""
-
 from datetime import timedelta
 from time import time as timestamp
 
@@ -14,11 +5,11 @@ from fastapi import APIRouter, Request
 from pymongo import DESCENDING
 
 from helpers import coin_ledger
-from helpers.routers.cachable import CachableRoute
 from helpers.community_access import is_member, page, paging, profile, staff_level
 from helpers.database.mongo import Database
 from helpers.decorators.validauth import validauth_required
 from helpers.fan_access import active_subscription, club_enabled, utcnow
+from helpers.routers.cachable import CachableRoute
 from objects import Base, Errors
 
 fan_clubs = APIRouter()
@@ -92,7 +83,7 @@ async def creator_config(request: Request, ndcId: int):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        data = request.state.json_body
         enabled = bool(data["enabled"])
         fee = int(data["monthlyFee"])
     except Exception:
@@ -125,7 +116,7 @@ async def grant_club(request: Request, ndcId: int, creatorUid: str):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        fee = int((await request.json())["monthlyFee"])
+        fee = int((request.state.json_body)["monthlyFee"])
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     if not 1 <= fee <= 500:
@@ -296,7 +287,7 @@ async def subscribe(request: Request, ndcId: int, creatorUid: str):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        ctx = (await request.json())["paymentContext"]
+        ctx = (request.state.json_body)["paymentContext"]
         transaction_id = str(ctx["transactionId"])[:64]
         auto_renew = bool(ctx.get("isAutoRenew", False))
     except Exception:
@@ -370,6 +361,7 @@ async def subscribe(request: Request, ndcId: int, creatorUid: str):
                     "expiresAt": base + PERIOD,
                     "isAutoRenew": auto_renew,
                     "lastRenewedAt": now,
+                    "price": coins,
                 },
                 "$setOnInsert": {"activeFrom": now},
             },
@@ -390,7 +382,7 @@ async def subscription_config(request: Request, ndcId: int, creatorUid: str):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        auto_renew = bool((await request.json())["paymentContext"]["isAutoRenew"])
+        auto_renew = bool((request.state.json_body)["paymentContext"]["isAutoRenew"])
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     db = await Database().init()

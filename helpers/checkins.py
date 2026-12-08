@@ -20,9 +20,36 @@ REPAIR_WINDOW_SIZE = 7
 REPAIR_METHOD_COIN = 1
 REPAIR_METHOD_AMINOPLUS = 2
 
+# Valid range of real UTC offsets in minutes.
+MIN_TZ = -720
+MAX_TZ = 840
+# Hard cap on how many days a history window may cover (DoS guard).
+MAX_HISTORY_DAYS = 400
+# Hard cap on how far back a broken-streak count walks (DoS guard).
+MAX_STREAK_SCAN_DAYS = 366
+
+
+def clamp_tz(value) -> int:
+    """Client timezone offset in minutes, restricted to real-world bounds."""
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return value if MIN_TZ <= value <= MAX_TZ else 0
+
+
+def server_today() -> datetime:
+    """Today by the server (UTC), midnight. The only day check-in logic uses.
+
+    The client's timezone must never decide which day a reward belongs to: that
+    is exactly what allowed claiming the same day over and over.
+    """
+    dt = datetime.now(_tz.utc)
+    return dt.replace(hour=0, minute=0, second=0, microsecond=0)
+
 
 def local_date(tz_minutes: int) -> datetime:
-    dt = datetime.now(_tz.utc) + timedelta(minutes=tz_minutes)
+    dt = datetime.now(_tz.utc) + timedelta(minutes=clamp_tz(tz_minutes))
     return dt.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
@@ -45,12 +72,12 @@ async def get_tz(request: Request) -> int:
     tz = request.query_params.get("timezone")
     if tz is not None:
         try:
-            return int(tz)
+            return clamp_tz(int(tz))
         except ValueError:
             return 0
     try:
-        body = await request.json()
-        return int(body.get("timezone", 0))
+        body = request.state.json_body
+        return clamp_tz(body.get("timezone", 0))
     except Exception:
         return 0
 
@@ -76,10 +103,12 @@ def compute_broken_streaks(history: dict, row: dict, today: datetime) -> int:
         return 0
     broke = 0
     cur = today - timedelta(days=1)
-    while cur.date() >= joined:
+    scanned = 0
+    while cur.date() >= joined and scanned < MAX_STREAK_SCAN_DAYS:
         if not history.get(date_str(cur)):
             broke += 1
         cur -= timedelta(days=1)
+        scanned += 1
     return broke
 
 
@@ -95,6 +124,8 @@ def build_history_b64(history, start_dt, stop_dt) -> str:
     num_days = (stop_dt.date() - start_dt.date()).days + 1
     if num_days <= 0:
         return ""
+    # Never build an unbounded bitmap, even if a caller passes a huge range.
+    num_days = min(num_days, MAX_HISTORY_DAYS)
     byte_arr = bytearray((num_days + 7) // 8)
     for i in range(num_days):
         day = date_str(start_dt + timedelta(days=i))
@@ -105,7 +136,7 @@ def build_history_b64(history, start_dt, stop_dt) -> str:
 
 
 def build_checkin_history_obj(row: dict, tz: int, window_days: int = 30) -> dict:
-    today = local_date(tz)
+    today = server_today()
     start_dt = today - timedelta(days=window_days)
     history = row.get("checkInHistory", {}) or {}
 
@@ -126,21 +157,24 @@ async def settle_user_active_coins(db, uid: str) -> float:
     redis = get_redis()
     today = datetime.now(_tz.utc).strftime("%Y-%m-%d")
 
-    keys = await redis.keys(f"user:{uid}:active_sec:*")
+    # GETDEL in one atomic step: two concurrent settlements cannot both count a
+    # key. SCAN instead of KEYS so the server is not blocked.
+    getdel = (
+        "local v=redis.call('GET',KEYS[1]); "
+        "if v then redis.call('DEL',KEYS[1]) end; return v"
+    )
     total = 0.0
-
-    for key in keys:
+    async for key in redis.scan_iter(match=f"user:{uid}:active_sec:*"):
         key_str = key.decode() if isinstance(key, bytes) else key
         date_part = key_str.split(":")[-1]
         if date_part == today:
-            continue
-        seconds_val = await redis.get(key)
+            continue  # today's seconds are settled tomorrow
+        seconds_val = await redis.eval(getdel, 1, key)
         if seconds_val:
             try:
                 total += round((float(seconds_val) / 3600.0) * 4.0, 2)
             except (ValueError, TypeError):
                 pass
-        await redis.delete(key)
 
     if total > 0:
         total = round(total, 2)

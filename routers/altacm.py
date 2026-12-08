@@ -6,14 +6,45 @@ from fastapi import APIRouter, Request
 from pymongo import DESCENDING
 
 from helpers.config import Config
+from helpers.database.models import MH_Item, ModelFabric
 from helpers.database.mongo import Database
 from helpers.decorators.validauth import validauth_required
+from helpers.functions import is_app_link
 from helpers.routers.cachable import CachableRoute
-from objects import Base, Communities, Errors, User
+from objects import Base, Communities, Errors, MediaList, User
 from objects.types import UserRole
 
 altacm = APIRouter()
 altacm.route_class = CachableRoute
+
+# Local role order for "may X act on Y" checks inside a community.
+LOCAL_RANK = {
+    UserRole.User: 0,
+    UserRole.Curator: 1,
+    UserRole.Leader: 2,
+    UserRole.Agent: 3,
+}
+
+
+async def _audit(
+    db, actor_uid, actor_role, object_id, object_type, operation, *, reason=""
+):
+    """Best-effort moderation-journal entry for a community-admin action."""
+    try:
+        await db.get("x0", "ModerationHistory").insert_one(
+            ModelFabric.Construct(
+                MH_Item,
+                operation=operation,
+                reason=reason,
+                badgeColor="warning",
+                modLevel=UserRole.staff_rank(actor_role),
+                objectId=str(object_id),
+                objectType=object_type,
+                authorId=actor_uid,
+            )
+        )
+    except Exception:
+        pass
 
 
 @altacm.get("/altacm/s/community/x{ndcId}/user/banned")
@@ -81,13 +112,10 @@ async def promotions(request: Request, ndcId: int, userId: str):
     t1 = timestamp()
 
     trigger_uid = request.state.session["uid"]
-    if trigger_uid == userId:
-        return Errors.SUS()
-
     destruction_mode = request.method == "DELETE"
 
     if not destruction_mode:
-        data = await request.json()
+        data = request.state.json_body
         role = data.get("role")
         if not isinstance(role, int) or not UserRole.is_local_staff(role):
             return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
@@ -102,15 +130,13 @@ async def promotions(request: Request, ndcId: int, userId: str):
 
         user = await sensitive_table.find_one({"id": trigger_uid})
         local_user = await ndc_users_table.find_one({"id": trigger_uid})
-        affected_user = await ndc_users_table.find_one({"id": userId})
+        gu = await ndc_users_table.find_one({"id": userId})
 
-        if (
-            not local_user
-            or not affected_user
-            or affected_user.get("status", 0) in [9, 10]
-            or local_user.get("status", 0) in [9, 10]
-        ):
+        if not gu:
             return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+
+        if userId == trigger_uid:
+            return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
         is_god = bool(user) and UserRole.is_global_staff(user.get("role", 0))
         is_admin = bool(local_user) and UserRole.is_local_admin(
@@ -120,7 +146,16 @@ async def promotions(request: Request, ndcId: int, userId: str):
         if not (is_god or is_admin):
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
-        if not is_god and local_user.get("role", 0) <= affected_user.get("role", 0):
+        target_role = gu.get("role", 0)
+        actor_role = local_user.get("role", 0) if local_user else 0
+
+        if not is_god:
+            # A local admin may only act on a strictly lower local role: a leader
+            # must not demote another leader or the agent.
+            if LOCAL_RANK.get(target_role, 0) >= LOCAL_RANK.get(actor_role, 0):
+                return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+        elif target_role in UserRole.GODS:
+            # Do not let global staff rewrite another global-staff community row.
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
         if role == UserRole.Agent:
@@ -138,13 +173,72 @@ async def promotions(request: Request, ndcId: int, userId: str):
             await communities_table.update_one(
                 {"id": ndcId}, {"$set": {"agent": userId}}
             )
+        elif target_role == UserRole.Agent and role != UserRole.Agent:
+            # Demoting the current agent: stop naming them as the community agent.
+            await communities_table.update_one(
+                {"id": ndcId, "agent": userId}, {"$set": {"agent": ""}}
+            )
 
         await ndc_users_table.update_one({"id": userId}, {"$set": {"role": role}})
+        await _audit(
+            db,
+            trigger_uid,
+            (user or {}).get("role", 0),
+            userId,
+            0,
+            110,
+            reason=f"role set to {role}",
+        )
 
         return Base.Answer(spent_time=timestamp() - t1)
 
     finally:
         db.close()
+
+
+# Native ACM has no community-creation UI in AltAmino.
+# Creation remains available to authorized platform admins through AltACM.
+def _platform_admin(user):
+    return bool(
+        user
+        and user.get("role") in (UserRole.AltAminoAdmin, UserRole.AltAminoStaff)
+        and user.get("status", 0) not in (5, 9, 10, 11)
+        and not user.get("banned")
+    )
+
+
+def _can_create_community(user):
+    return _platform_admin(user) or bool(
+        user
+        and user.get("role") == UserRole.AltAminoMod
+        and user.get("status", 0) not in (5, 9, 10, 11)
+        and not user.get("banned")
+    )
+
+
+def _create_denied(request):
+    messages = {
+        "pt": "Apenas administradores e moderadores globais do AltAmino podem criar comunidades.",
+        "en": "Only AltAmino administrators and global moderators can create communities.",
+        "es": "Solo los administradores y moderadores globales de AltAmino pueden crear comunidades.",
+        "ru": "Только администраторы AltAmino могут создавать сообщества.",
+        "ar": "يمكن لمسؤولي AltAmino فقط إنشاء المجتمعات.",
+    }
+    lang = (request.state.lang or "en").split("-")[0].lower()
+    return Base.Answer(
+        api_status_code=106,
+        html_status_code=403,
+        api_message=messages.get(lang, messages["en"]),
+    )
+
+
+@altacm.post("/g/s/community/creatable-check")
+@altacm.post("/g/s/community/validation-check")
+@altacm.post("/g/s/community")
+async def native_creation_disabled(request: Request):
+    if not request.state.session.get("validsession"):
+        return Errors.InvalidSession(lang=request.state.lang)
+    return _create_denied(request)
 
 
 @altacm.post("/altacm/s/community/create")
@@ -153,22 +247,22 @@ async def create_community(request: Request):
     t1 = timestamp()
 
     trigger_uid = request.state.session["uid"]
-    data = await request.json()
-
-    fields = ["name", "aminoId", "lang"]
-    missing_fields = [field for field in fields if field not in data]
-    if missing_fields:
-        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
-
     db = await Database().init()
     try:
         sensitive_table = db.get(table="Users")
 
         user = await sensitive_table.find_one({"id": trigger_uid})
-        if not user or not UserRole.is_global_staff(user.get("role", 0)):
-            # For now, we will prohibit the creation of communities by users themselves.
-            db.close()
-            return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+        if not _can_create_community(user):
+            return _create_denied(request)
+        try:
+            data = request.state.json_body
+            if not isinstance(data, dict) or any(
+                not isinstance(data.get(k), str) or not data[k].strip()
+                for k in ("name", "aminoId", "lang")
+            ):
+                raise ValueError
+        except (ValueError, TypeError):
+            return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
         ndclist_table = db.get(table="Communities")
 
@@ -177,7 +271,7 @@ async def create_community(request: Request):
             db.close()
             return Errors.Exs9(timestamp() - t1, lang=request.state.lang)
 
-        is_staff = UserRole.is_global_staff(user.get("role", 0))
+        is_staff = _can_create_community(user)
         agentAminoId = None
 
         if "agentGlobalLink" in data and data["agentGlobalLink"]:
@@ -278,6 +372,11 @@ async def create_community(request: Request):
             {"$addToSet": {"communityList": ndcId}},
         )
 
+        # The new community must accept writes on every worker immediately.
+        from helpers.community_registry import add as registry_add
+
+        await registry_add(ndcId)
+
         return Base.Answer(
             {
                 "community": {
@@ -298,9 +397,6 @@ async def create_community(request: Request):
 @altacm.delete("/altacm/s/community/x{ndcId}/destroy")
 @validauth_required
 async def destroy_community(request: Request, ndcId: int):
-    if ndcId == 0:
-        return Errors.SUS()
-
     t1 = timestamp()
 
     # how you dare destroying community!
@@ -312,32 +408,63 @@ async def destroy_community(request: Request, ndcId: int):
     trigger_uid = request.state.session["uid"]
 
     # do you even have rights to do this act?
-    db = Database()
+    if ndcId <= 0:
+        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+    db = await Database().init()
     sensitive_table = db.get(table="Users")
-    ndc_users_table = db.get(f"x{ndcId}", table="Users")
 
     user = await sensitive_table.find_one({"id": trigger_uid})
-    local_user = await ndc_users_table.find_one({"id": trigger_uid})
 
-    is_god = bool(user) and UserRole.is_global_staff(user.get("role", 0))
-    is_agent = bool(local_user) and local_user.get("role", 0) == UserRole.Agent
+    if not _platform_admin(user):
+        from routers.acm_agent import MESSAGES
 
-    if not (is_god or is_agent):
         db.close()
-        return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
-    # well.. fine. we will delete everything
-    # starting from communities table
+        lang = (request.state.lang or "en").split("-")[0].lower()
+        return Base.Answer(
+            api_status_code=106,
+            html_status_code=403,
+            api_message=MESSAGES.get(lang, MESSAGES["en"]),
+        )
+    # well.. fine. we will soft-delete the community and purge it later.
+    # Data is kept for a while so a mistake or a compromised account does not
+    # destroy a community irreversibly; only communities marked here are purged.
     ndclist_table = db.get(table="Communities")
-    await ndclist_table.delete_one({"id": ndcId})
+    await ndclist_table.update_one(
+        {"id": ndcId},
+        {
+            "$set": {
+                "status": 9,
+                "deletedAt": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "deletedBy": trigger_uid,
+            }
+        },
+    )
 
-    # now we can nuke community database
-    await db.connection.drop_database(f"x{ndcId}")
-
-    # but what about who joined community?
+    # Hide it from members' lists right away.
     condition = {"communityList": ndcId}
     await sensitive_table.update_many(condition, {"$pull": condition})
 
-    # *sigh*... we are done.    // bro wtf??? -_-
+    try:
+        await db.get("x0", "ModerationHistory").insert_one(
+            ModelFabric.Construct(
+                MH_Item,
+                operation=110,
+                badgeColor="danger",
+                reason="community destroyed (soft-delete)",
+                modLevel=UserRole.staff_rank(user.get("role", 0)),
+                objectId=str(ndcId),
+                objectType=16,
+                authorId=trigger_uid,
+            )
+        )
+    except Exception:
+        pass
+
+    # Stop accepting writes to the destroyed community on every worker.
+    from helpers.community_registry import discard as registry_discard
+
+    await registry_discard(ndcId)
+
     db.close()
     return Base.Answer(spent_time=timestamp() - t1)
 
@@ -348,7 +475,7 @@ async def edit_community(request: Request, ndcId: int = 0):
     t1 = timestamp()
 
     trigger_uid = request.state.session["uid"]
-    data = await request.json()
+    data = request.state.json_body
     conf = data.get("configuration", {})
 
     db = await Database().init()
@@ -376,22 +503,34 @@ async def edit_community(request: Request, ndcId: int = 0):
             "modifiedTime": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
 
-        for key in [
+        # Validate every field: only strings, our own media links, ints where ints
+        # belong. A foreign media link is ignored (never written over the field).
+        for key in (
             "name",
             "aminoId",
             "tagline",
             "description",
             "guideline",
-            "guidelineMediaList",
-            "mediaList",
-            "icon",
-            "themeUrl",
             "themeColor",
-            "themeRevision",
-            "coverUrl",
-        ]:
-            if key in data:
+        ):
+            if key in data and isinstance(data[key], str) and len(data[key]) <= 5000:
                 preparedQueries[key] = data[key]
+        for key in ("icon", "themeUrl", "coverUrl"):
+            if key in data:
+                value = data[key]
+                if value is None:
+                    preparedQueries[key] = None
+                elif (
+                    isinstance(value, str) and len(value) <= 1000 and is_app_link(value)
+                ):
+                    preparedQueries[key] = value
+        for key in ("mediaList", "guidelineMediaList"):
+            if key in data:
+                preparedQueries[key] = (
+                    MediaList.List(data[key]) if isinstance(data[key], list) else None
+                )
+        if "themeRevision" in data and type(data["themeRevision"]) is int:
+            preparedQueries["themeRevision"] = data["themeRevision"]
 
         if is_global:
             if "lang" in data:
@@ -424,6 +563,15 @@ async def edit_community(request: Request, ndcId: int = 0):
                 return Errors.Exs9(timestamp() - t1, lang=request.state.lang)
 
         await communities_table.update_one({"id": ndcId}, {"$set": preparedQueries})
+        await _audit(
+            db,
+            trigger_uid,
+            (global_user or {}).get("role", 0),
+            ndcId,
+            16,
+            110,
+            reason="community edit",
+        )
 
         return Base.Answer({}, spent_time=timestamp() - t1)
 
@@ -636,7 +784,7 @@ def _validate_module_field(mod_name: str, field: str, value):
 async def edit_community_modules(request: Request, ndcId: int):
     t1 = timestamp()
     trigger_uid = request.state.session["uid"]
-    data = await request.json()
+    data = request.state.json_body
 
     modules_in = data.get("modules")
     if not isinstance(modules_in, dict) or not modules_in:
@@ -775,7 +923,7 @@ def _validate_nav(items, custom_ids: set, allow_start: bool = False):
 async def edit_community_navigation(request: Request, ndcId: int):
     t1 = timestamp()
     trigger_uid = request.state.session["uid"]
-    data = await request.json()
+    data = request.state.json_body
 
     db = await Database().init()
     try:
@@ -839,7 +987,7 @@ async def edit_community_navigation(request: Request, ndcId: int):
 async def add_community_page(request: Request, ndcId: int):
     t1 = timestamp()
     trigger_uid = request.state.session["uid"]
-    data = await request.json()
+    data = request.state.json_body
 
     url = (data.get("url") or "").strip()
     if not url:
@@ -929,3 +1077,82 @@ async def remove_community_page(request: Request, ndcId: int, pageId: str):
         db.close()
 
     return Base.Answer({}, spent_time=timestamp() - t1)
+
+
+@altacm.get("/g/s/community/managed")
+async def managed_communities(
+    request: Request,
+    start: int = 0,
+    size: int = 25,
+    pageToken: str | None = None,
+    q: str = "",
+):
+    """ACM's native management list. Only active leaders and agents are included."""
+    from helpers.functions import calculate_page_tokens, parse_page_token
+
+    t1 = timestamp()
+    if not request.state.session.get("validsession"):
+        return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
+    uid = request.state.session["uid"]
+    size = size if 0 < size <= 100 else 25
+    start = max(0, parse_page_token(pageToken, start))
+    db = await Database().init()
+    try:
+        account = await db.get(table="Users").find_one({"id": uid})
+        if not account:
+            return Errors.AccountNotExist(timestamp() - t1, lang=request.state.lang)
+        if account.get("status", 0) in (9, 10):
+            return Errors.UserBanned(timestamp() - t1, lang=request.state.lang)
+        ids = list(
+            dict.fromkeys(
+                i
+                for i in account.get("communityList", [])
+                if isinstance(i, int) and i > 0
+            )
+        )
+        docs = {
+            c["id"]: c
+            async for c in db.get(table="Communities").find({"id": {"$in": ids}})
+        }
+        roles = {}
+        for ndc_id in ids:
+            doc = docs.get(ndc_id)
+            if not doc:
+                continue
+            if (
+                q.strip()
+                and q.strip().casefold() not in (doc.get("name") or "").casefold()
+            ):
+                continue
+            local = await db.get(f"x{ndc_id}", "Users").find_one({"id": uid})
+            if not local or local.get("status", 0) in (5, 9, 10) or local.get("banned"):
+                continue
+            if local.get("role") not in (UserRole.Leader, UserRole.Agent):
+                continue
+            if uid not in (doc.get("memberList") or []) and doc.get("agent") != uid:
+                continue
+            roles[ndc_id] = local
+        selected = list(roles)[start : start + size]
+        items, user_info = [], {}
+        for ndc_id in selected:
+            local = roles[ndc_id]
+            item = await Communities.Info(docs[ndc_id], db, uid)
+            items.append(dict(item, membershipStatus=1))
+            merged = account | local
+            user_profile = User.GetUserInfo(merged, ndcId=ndc_id, triggerUserId=uid)
+            user_info[str(ndc_id)] = {
+                "userProfile": user_profile,
+                "notificationsCount": 0,
+                "unreadChatThreadsCount": 0,
+            }
+        return Base.Answer(
+            {
+                "communityList": items,
+                "userInfoInCommunities": user_info,
+                "communityCount": len(roles),
+                "paging": calculate_page_tokens(start, size, items),
+            },
+            spent_time=timestamp() - t1,
+        )
+    finally:
+        db.close()

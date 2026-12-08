@@ -1,17 +1,9 @@
-"""Shared folder: photos, albums, likes and comments (com.narvii.sharedfolder, APK 3.4).
-
-x{ndc}/SharedFiles, SharedFolders, SharedFileComments. Media must be app-hosted
-(MediaList.Item rejects external links). Upload/album rights follow the community's
-sharedFolder module (enabled flag; privilege 3 = staff only, otherwise members).
-"""
-
 from time import time as timestamp
 from uuid import uuid4
 
 from fastapi import APIRouter, Request
 from pymongo import ASCENDING, DESCENDING
 
-from helpers.routers.cachable import CachableRoute
 from helpers.community_access import (
     is_member,
     module_config,
@@ -22,8 +14,10 @@ from helpers.community_access import (
     staff_level,
 )
 from helpers.database.mongo import Database
+from helpers.decorators.strikecheck import strike_check
 from helpers.decorators.turtlelimit import TurtleTime, turtlelimiter
 from helpers.decorators.validauth import validauth_required
+from helpers.routers.cachable import CachableRoute
 from objects import Base, Errors, MediaList
 
 shared_folder = APIRouter()
@@ -187,11 +181,12 @@ async def list_files(
 @shared_folder.post("/x{ndcId}/s/shared-folder/files")
 @turtlelimiter(limit=10, period=TurtleTime.minute, tag="shared-folder-upload")
 @validauth_required
+@strike_check
 async def upload_files(request: Request, ndcId: int):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        data = request.state.json_body
         raw = data.get("mediaList") or ([data["media"]] if data.get("media") else [])
         media = [MediaList.Item(m) for m in raw]
     except Exception:
@@ -200,6 +195,8 @@ async def upload_files(request: Request, ndcId: int):
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     title = str(data.get("title") or "")[:200]
     folder_id = data.get("folderId")
+    if folder_id is not None and not isinstance(folder_id, str):
+        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     db = await Database().init()
     try:
         if not await _may(db, ndcId, uid, "uploadPrivilege"):
@@ -249,7 +246,7 @@ async def delete_files(request: Request, ndcId: int):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        ids = [str(i) for i in (await request.json()).get("fileIdList", [])][:100]
+        ids = [str(i) for i in (request.state.json_body).get("fileIdList", [])][:100]
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     db = await Database().init()
@@ -292,11 +289,12 @@ async def get_file(request: Request, ndcId: int, fileId: str):
 
 @shared_folder.post("/x{ndcId}/s/shared-folder/files/{fileId}/title")
 @validauth_required
+@strike_check
 async def rename_file(request: Request, ndcId: int, fileId: str):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        title = str((await request.json()).get("title") or "")[:200]
+        title = str((request.state.json_body).get("title") or "")[:200]
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     db = await Database().init()
@@ -305,6 +303,8 @@ async def rename_file(request: Request, ndcId: int, fileId: str):
         row = await table.find_one({"fileId": fileId, "status": 0})
         if not row:
             return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
+        if not await is_member(db, ndcId, uid):
+            return Errors.UserNotJoined(timestamp() - t1, lang=request.state.lang)
         if not await _owner_or_staff(db, ndcId, uid, row.get("authorId")):
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
         await table.update_one(
@@ -356,11 +356,12 @@ async def list_folders(
 
 @shared_folder.post("/x{ndcId}/s/shared-folder/folders")
 @validauth_required
+@strike_check
 async def create_folder(request: Request, ndcId: int):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        data = request.state.json_body
         title = str(data.get("title") or "").strip()[:100]
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
@@ -399,7 +400,7 @@ async def reorder_folders(request: Request, ndcId: int):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        ids = [str(i) for i in (await request.json()).get("folderIdList", [])][:200]
+        ids = [str(i) for i in (request.state.json_body).get("folderIdList", [])][:200]
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     db = await Database().init()
@@ -437,11 +438,12 @@ async def get_folder(request: Request, ndcId: int, folderId: str):
 
 @shared_folder.post("/x{ndcId}/s/shared-folder/folders/{folderId}")
 @validauth_required
+@strike_check
 async def edit_folder(request: Request, ndcId: int, folderId: str):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        data = request.state.json_body
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     fields = {}
@@ -455,6 +457,8 @@ async def edit_folder(request: Request, ndcId: int, folderId: str):
         row = await table.find_one({"folderId": folderId, "status": 0})
         if not row:
             return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
+        if not await is_member(db, ndcId, uid):
+            return Errors.UserNotJoined(timestamp() - t1, lang=request.state.lang)
         if not await _owner_or_staff(db, ndcId, uid, row.get("authorId")):
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
         if fields:
@@ -536,11 +540,12 @@ async def folder_files(
 
 @shared_folder.post("/x{ndcId}/s/shared-folder/folders/{folderId}/files")
 @validauth_required
+@strike_check
 async def change_folder_files(request: Request, ndcId: int, folderId: str):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        data = request.state.json_body
         action = str(data.get("action") or "add").lower()
         ids = [str(i) for i in data.get("fileIdList", [])][:200]
     except Exception:
@@ -550,8 +555,12 @@ async def change_folder_files(request: Request, ndcId: int, folderId: str):
         if not await _may(db, ndcId, uid, "albumManagePrivilege"):
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
         table = db.get(f"x{ndcId}", "SharedFolders")
-        if not await table.find_one({"folderId": folderId, "status": 0}, {"_id": 1}):
+        row = await table.find_one({"folderId": folderId, "status": 0})
+        if not row:
             return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
+        # Changing someone else's album needs the same owner/staff right as editing it.
+        if not await _owner_or_staff(db, ndcId, uid, row.get("authorId")):
+            return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
         if action == "remove":
             await table.update_one(
                 {"folderId": folderId}, {"$pull": {"fileIds": {"$in": ids}}}
@@ -702,16 +711,20 @@ async def list_comments(
 @shared_folder.post("/x{ndcId}/s/shared-folder/files/{fileId}/comment")
 @turtlelimiter(limit=5, period=TurtleTime.minute, tag="shared-folder-comment")
 @validauth_required
+@strike_check
 async def add_comment(request: Request, ndcId: int, fileId: str):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        data = request.state.json_body
         content = str(data.get("content") or "").strip()[:2000]
         media = [MediaList.Item(m) for m in (data.get("mediaList") or [])[:5]]
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     if not content:
+        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+    respond_to = data.get("respondTo")
+    if respond_to is not None and not isinstance(respond_to, str):
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     db = await Database().init()
     try:
@@ -727,7 +740,7 @@ async def add_comment(request: Request, ndcId: int, fileId: str):
             "authorId": uid,
             "content": content,
             "mediaList": media,
-            "respondTo": data.get("respondTo"),
+            "respondTo": respond_to,
             "status": 0,
             "createdTime": now_iso(),
             "modifiedTime": now_iso(),
@@ -764,3 +777,10 @@ async def delete_comment(request: Request, ndcId: int, fileId: str, commentId: s
         return Base.Answer(spent_time=timestamp() - t1)
     finally:
         db.close()
+
+
+@shared_folder.post("/x{ndcId}/s/shared-folder/files/{fileId}/g-vote")
+@shared_folder.delete("/x{ndcId}/s/shared-folder/files/{fileId}/g-vote")
+async def shared_file_g_vote(request: Request, ndcId: int, fileId: str):
+    """iOS/3.4 alias of the vote endpoint."""
+    return await vote_file(request=request, ndcId=ndcId, fileId=fileId)

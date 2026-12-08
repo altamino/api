@@ -1,13 +1,3 @@
-"""Amino+ personal stickers (the star tab of StickerPickerTabFragment; port of Kioraa sticker-state).
-
-Every Amino+ member gets one personal collection (collectionType 2, id "personal-{uid}") in
-StickerCollections, owned and activated through UserStoreItems like any other pack. The picker
-draws a tab with the collection's smallIcon, so the star is served here as an image. Stickers
-are added with POST /sticker/save-as (a sticker seen in chat or an image uploaded to the
-AltAmino media host) and removed with .../stickers/batch-delete. Leaving Amino+ hides the tab
-(deactivated); nothing is deleted.
-"""
-
 import base64
 from datetime import UTC, datetime
 from time import time as timestamp
@@ -15,6 +5,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Request, Response
 
+from helpers import plus_switch
 from helpers.config import Config
 from helpers.database.mongo import Database
 from helpers.decorators.validauth import validauth_required
@@ -81,7 +72,10 @@ async def sync_personal(db, uid: str | None, lang: str = "en") -> None:
     user = await db.get(table="Users").find_one({"id": uid}, {"isPaidSubscriber": 1})
     owned = db.get(table="UserStoreItems")
     collection_id = f"personal-{uid}"
-    if not (user or {}).get("isPaidSubscriber"):
+    if not (
+        (user or {}).get("isPaidSubscriber")
+        or not await plus_switch.plus_only_now("personal_stickers")
+    ):
         await owned.update_one(
             {"uid": uid, "objectId": collection_id}, {"$set": {"isActivated": False}}
         )
@@ -151,7 +145,7 @@ async def save_as(request: Request, ndcId: int = 0):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        data = request.state.json_body
         icon = data["icon"]
         name = data.get("name") or "Sticker"
         if (
@@ -169,7 +163,10 @@ async def save_as(request: Request, ndcId: int = 0):
         user = await db.get(table="Users").find_one(
             {"id": uid}, {"isPaidSubscriber": 1}
         )
-        if not (user or {}).get("isPaidSubscriber"):
+        if not (
+            (user or {}).get("isPaidSubscriber")
+            or not await plus_switch.plus_only_now("personal_stickers")
+        ):
             return Errors.NotEnoughRights(
                 timestamp() - t1, lang=request.state.lang
             )  # Amino+ only
@@ -220,7 +217,7 @@ async def add_sticker(request: Request, collectionId: str, ndcId: int = 0):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        data = request.state.json_body
         icon = data["icon"]
         name = data.get("name") or "Sticker"
         if (
@@ -239,7 +236,10 @@ async def add_sticker(request: Request, collectionId: str, ndcId: int = 0):
             user = await db.get(table="Users").find_one(
                 {"id": uid}, {"isPaidSubscriber": 1}
             )
-            if not (user or {}).get("isPaidSubscriber"):
+            if not (
+                (user or {}).get("isPaidSubscriber")
+                or not await plus_switch.plus_only_now("personal_stickers")
+            ):
                 return Errors.NotEnoughRights(
                     timestamp() - t1, lang=request.state.lang
                 )  # Amino+ only
@@ -298,7 +298,7 @@ async def delete_stickers(request: Request, collectionId: str, ndcId: int = 0):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        ids = (await request.json())["stickerIdList"]
+        ids = (request.state.json_body)["stickerIdList"]
         if (
             not isinstance(ids, list)
             or not ids
@@ -355,6 +355,19 @@ async def resolve_chat_sticker(
     )
     if not sticker:
         return None
+    if (
+        collection.get("collectionType") == 3
+        and collection.get("ndcId", 0) > 0
+        and collection.get("creatorId") != uid
+    ):
+        from routers.community_sticker_share import member
+
+        if not (
+            collection.get("isShared")
+            and collection.get("ndcId") == ndcId
+            and await member(db, ndcId, uid)
+        ):
+            return None
     allowed = collection.get("creatorId") == uid or (
         collection.get("isShared") and collection.get("ndcId") == ndcId
     )
@@ -376,7 +389,10 @@ async def resolve_chat_sticker(
         owner = await db.get(table="Users").find_one(
             {"id": uid}, {"isPaidSubscriber": 1}
         )
-        if not (owner or {}).get("isPaidSubscriber"):
+        if not (
+            (owner or {}).get("isPaidSubscriber")
+            or not await plus_switch.plus_only_now("personal_stickers")
+        ):
             return None  # personal stickers are an Amino+ perk
     snapshot = {k: v for k, v in sticker.items() if k != "_id"}
     snapshot["stickerCollectionSummary"] = {

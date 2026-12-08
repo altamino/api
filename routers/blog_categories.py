@@ -19,6 +19,7 @@ from pymongo import ASCENDING
 from helpers.community_access import is_member, now_iso, page, paging, staff_level
 from helpers.database.mongo import Database
 from helpers.decorators.validauth import validauth_required
+from helpers.functions import is_app_link
 from helpers.routers.cachable import CachableRoute
 from objects import Base, Errors
 
@@ -122,9 +123,13 @@ def _fields(data: dict) -> dict:
         out["content"] = data["content"]
     if "icon" in data:
         icon = data["icon"]
-        if icon is not None and (not isinstance(icon, str) or len(icon) > 1000):
-            raise ValueError("icon")
-        out["icon"] = icon or None
+        if icon is None:
+            out["icon"] = None
+        elif isinstance(icon, str) and len(icon) <= 1000 and is_app_link(icon):
+            out["icon"] = icon
+        else:
+            # A foreign or malformed link is ignored, never stored.
+            out["icon"] = None
     if data.get("type") is not None:
         if data["type"] not in (0, 1):
             raise ValueError("type")
@@ -142,7 +147,7 @@ async def reorder_blog_categories(request: Request, ndcId: int):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        ids = (await request.json())["blogCategoryIdList"]
+        ids = (request.state.json_body)["blogCategoryIdList"]
         if (
             not isinstance(ids, list)
             or len(set(map(str, ids))) != len(ids)
@@ -175,7 +180,7 @@ async def save_blog_category(
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        fields = _fields(await request.json())
+        fields = _fields(request.state.json_body)
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     db = await Database().init()
@@ -249,7 +254,7 @@ async def set_post_categories(request: Request, ndcId: int, blogId: str):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        data = request.state.json_body
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     db = await Database().init()

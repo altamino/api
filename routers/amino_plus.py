@@ -12,7 +12,7 @@ from time import time as timestamp
 from fastapi import APIRouter, Request
 from pymongo.errors import DuplicateKeyError
 
-from helpers import coin_ledger
+from helpers import coin_ledger, google_play, admin_plus
 from helpers.database.mongo import Database
 from helpers.decorators.validauth import validauth_required
 from helpers.fan_access import utcnow
@@ -30,6 +30,8 @@ amino_plus.route_class = CachableRoute
 
 COIN_SKU = "altamino.amino.plus.coin.monthly"
 COIN_PAYMENT = 1
+PLAY_PAYMENT = 5
+_play_indexed = False
 _payments_indexed = False
 
 
@@ -53,27 +55,64 @@ def _product() -> dict:
     }
 
 
+def _play_product(p: dict, lang="en") -> dict:
+    months = p["months"]
+    lang = (lang or "en").lower()[:2]
+    units = {
+        "pt": ("mês", "meses"),
+        "es": ("mes", "meses"),
+        "ru": ("месяц", "месяца" if months == 3 else "месяцев"),
+        "ar": ("شهر", "أشهر"),
+        "en": ("month", "months"),
+    }.get(lang, ("month", "months"))
+    label = f"{months} {units[0 if months == 1 else 1]}"
+    return {
+        "title": label,
+        "description": "Amino+ • " + label,
+        "numberOfMonths": months,
+        "numberOfCoins": 0,
+        "price": 0,
+        "canAutoRenew": True,
+        "savePercent": 0,
+        "skuList": [p["sku"]],
+        "suggested": bool(p.get("suggested")),
+        "badge": "",
+        "icon": None,
+    }
+
+
 def _status(user: dict | None) -> dict:
     user = user or {}
     plan = user.get("aminoPlus") or {}
     membership = None
-    if user.get("isPaidSubscriber"):
-        coins = plan.get("source") == "coins"
+    if admin_plus.active(user):
+        paid = admin_plus.paid_active(user)
+        coins = paid and plan.get("source") == "coins"
+        play = paid and plan.get("source") == "google"
         membership = {
             "membershipStatus": 1,
-            "paymentType": COIN_PAYMENT if coins else 0,
+            "paymentType": PLAY_PAYMENT if play else COIN_PAYMENT if coins else 0,
             "isAutoRenew": bool(
-                AMINO_PLUS_COIN_SALES_ENABLED and coins and plan.get("autoRenew")
+                (play and plan.get("autoRenew"))
+                or (AMINO_PLUS_COIN_SALES_ENABLED and coins and plan.get("autoRenew"))
             ),
             "isPremiumItemMembership": False,
-            "createdTime": plan.get("startedTime") if coins else None,
+            "createdTime": plan.get("startedTime") if (coins or play) else None,
         }
-        if coins:
+        if coins or play:
             membership["expiredTime"] = _iso(plan.get("expiresAt"))
+        else:
+            grant = admin_plus.grant(user)
+            membership["createdTime"] = admin_plus.iso(grant.get("updatedAt"))
+            membership["expiredTime"] = (
+                admin_plus.iso(grant.get("expiresAt"))
+                if not grant.get("lifetime")
+                else None
+            )
     return {
         "accountMembershipEnabled": True,
         "hasAnyAppleSubscription": False,
-        "hasAnyAndroidSubscription": False,
+        "hasAnyAndroidSubscription": plan.get("source") == "google",
         "membership": membership,
         "premiumFeatureEnabled": True,
     }
@@ -125,6 +164,19 @@ async def membership(request: Request, ndcId: int = 0):
 @validauth_required
 async def products(request: Request, ndcId: int = 0, paymentType: int = COIN_PAYMENT):
     t1 = timestamp()
+    if int(paymentType) == PLAY_PAYMENT:
+        items = (
+            [
+                _play_product(p, getattr(request.state, "lang", "en"))
+                for p in google_play.PLUS_PLANS
+            ]
+            if google_play.configured()
+            else []
+        )
+        return Base.Answer(
+            {"productList": items, "allItemCount": len(items)},
+            spent_time=timestamp() - t1,
+        )
     if int(paymentType) != COIN_PAYMENT:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     items = [_product()] if AMINO_PLUS_COIN_SALES_ENABLED else []
@@ -139,11 +191,17 @@ async def products(request: Request, ndcId: int = 0, paymentType: int = COIN_PAY
 async def subscribe(request: Request, ndcId: int = 0):
     global _payments_indexed
     t1 = timestamp()
-    if not AMINO_PLUS_COIN_SALES_ENABLED:
-        return _coin_sales_unavailable(request, t1)
     uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        peek = request.state.json_body
+        if int(peek.get("paymentType", COIN_PAYMENT)) == PLAY_PAYMENT:
+            return await _subscribe_play(request, uid, peek, t1)
+    except Exception:
+        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+    if not AMINO_PLUS_COIN_SALES_ENABLED:
+        return _coin_sales_unavailable(request, t1)
+    try:
+        data = request.state.json_body
         if int(data.get("paymentType", COIN_PAYMENT)) != COIN_PAYMENT:
             return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
         sku = data.get("sku", data.get("productId"))
@@ -235,7 +293,7 @@ async def config(request: Request, ndcId: int = 0):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        data = request.state.json_body
         if int(data.get("paymentType", COIN_PAYMENT)) != COIN_PAYMENT:
             return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
         auto_renew = _payment_context(data.get("paymentContext"))["isAutoRenew"]
@@ -277,5 +335,107 @@ async def latest_payment_context(request: Request, ndcId: int = 0):
 @amino_plus.post("/x{ndcId}/s/membership/product/pre-subscribe")
 @validauth_required
 async def pre_subscribe(request: Request, ndcId: int = 0):
-    """Google Play billing is not configured: nothing is charged."""
-    return Errors.InvalidRequest(0, lang=request.state.lang)
+    """The phone asks before opening Google Play: allowed only when purchases can be confirmed."""
+    if not google_play.configured():
+        return Errors.InvalidRequest(0, lang=request.state.lang)
+    return Base.Answer(
+        {
+            "payload": {
+                "uid": request.state.session["uid"],
+                "packageName": google_play.PACKAGE,
+            }
+        }
+    )
+
+
+async def _subscribe_play(request: Request, uid: str, data: dict, t1: float):
+    """Amino+ bought on Google Play (paymentType 5): granted from Google's answer for the purchase token."""
+    global _play_indexed
+    try:
+        sku = data.get("sku", data.get("productId"))
+        if sku not in google_play.MONTHS_BY_SKU:
+            raise ValueError("sku")
+        ctx = google_play.parse_context(data.get("paymentContext"))
+        token = ctx.get("purchaseToken") or ctx.get("token")
+    except Exception:
+        return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+    db = await Database().init()
+    try:
+        users, subs = db.get(table="Users"), db.get(table="GooglePlaySubscriptions")
+        if not _play_indexed:
+            await subs.create_index("purchaseToken", unique=True)
+            _play_indexed = True
+        known = await subs.find_one({"purchaseToken": token})
+        if (
+            known and known.get("uid") != uid
+        ):  # one Google subscription unlocks one AltAmino account
+            return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+        try:
+            info = google_play.subscription_summary(
+                await google_play.get_subscription(token)
+            )
+        except Exception as e:
+            print(f"google play plus check uid={uid} sku={sku}: {e!r}")
+            return _coin_sales_unavailable(request, t1)
+        now = utcnow()
+        if (
+            not info["active"]
+            or info["productId"] != sku
+            or not info["expiresAt"]
+            or info["expiresAt"] <= now
+            or info["accountId"] not in (None, uid)
+        ):
+            return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+        try:
+            await subs.update_one(
+                {"purchaseToken": token},
+                {
+                    "$set": {
+                        "uid": uid,
+                        "productId": sku,
+                        "orderId": info["orderId"],
+                        "state": info["state"],
+                        "expiresAt": info["expiresAt"],
+                        "modifiedTime": _iso(now),
+                    },
+                    "$setOnInsert": {"createdTime": _iso(now)},
+                },
+                upsert=True,
+            )
+        except DuplicateKeyError:
+            pass
+        await users.update_one(
+            {"id": uid},
+            [
+                {
+                    "$set": {
+                        "adminPlus": admin_plus.migrate_expr(),
+                        "isPaidSubscriber": True,
+                        "aminoPlus": admin_plus.literal(
+                            {
+                                "source": "google",
+                                "productId": sku,
+                                "purchaseToken": token,
+                                "orderId": info["orderId"],
+                                "startedTime": (known or {}).get("createdTime")
+                                or _iso(now),
+                                "expiresAt": info["expiresAt"],
+                                "autoRenew": info["autoRenew"],
+                                "state": info["state"],
+                                "lastRenewedAt": now,
+                            }
+                        ),
+                    }
+                }
+            ],
+        )
+        if not info["acknowledged"]:
+            try:
+                await google_play.acknowledge_subscription(sku, token)
+            except Exception as e:  # the phone acknowledges too; Google refunds only if nobody does in 3 days
+                print(f"google play acknowledge uid={uid}: {e!r}")
+        return Base.Answer(
+            _status(await users.find_one({"id": uid})), spent_time=timestamp() - t1
+        )
+    finally:
+        db.close()

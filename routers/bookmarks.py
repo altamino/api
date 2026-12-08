@@ -40,7 +40,7 @@ async def add_bookmark(request: Request, ndcId: int = 0):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        data = request.state.json_body
         object_id = str(data["objectId"])
         object_type = int(data.get("objectType", 1))
         scope = int(data.get("ndcId", ndcId) or 0) if ndcId == 0 else ndcId

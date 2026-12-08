@@ -1,5 +1,6 @@
-from secrets import token_hex, token_urlsafe, token_bytes
-from random import Random, choices, choice, randint
+from random import Random, choice, randint
+from secrets import choice as secure_choice
+from secrets import token_bytes, token_hex, token_urlsafe
 from string import ascii_letters, digits
 
 
@@ -3411,7 +3412,9 @@ class Generator:
 
     @staticmethod
     def RealString(length: int = 16) -> str:
-        return "".join(choices(ascii_letters + digits, k=length))
+        # Used for short link codes: must be unpredictable, so use secrets, not random.
+        alphabet = ascii_letters + digits
+        return "".join(secure_choice(alphabet) for _ in range(length))
 
     @staticmethod
     def String(length: int = 16) -> str:

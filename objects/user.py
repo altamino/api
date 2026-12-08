@@ -1,3 +1,4 @@
+import re
 from typing import Union
 
 from objects.types import OnlineStatus
@@ -29,6 +30,26 @@ LEVEL_REPUTATION = {
 }
 
 
+MOOD_STICKER = re.compile(
+    r"e/(?:[0-9a-fA-F]{2}){1,32}"
+)  # a system emoji, as the app encodes it (hex of its UTF-8)
+
+
+def mood_sticker(row, ndcId: int):
+    """The community mood as the app reads it: a system emoji, or the saved copy of a store/custom sticker."""
+    value = row.get("moodStickerId") if ndcId else None
+    if not isinstance(value, str):
+        return None
+    if MOOD_STICKER.fullmatch(value):
+        return {"stickerId": value, "status": 0}
+    copy = row.get("moodSticker")
+    return (
+        dict(copy)
+        if isinstance(copy, dict) and copy.get("stickerId") == value
+        else None
+    )
+
+
 def get_level(reputation: int) -> int:
     level = 0
     for lvl, req in LEVEL_REPUTATION.items():
@@ -56,7 +77,7 @@ class User:
             "createdTime": row["createdTime"],
             "accountMembershipStatus": int(row.get("isPaidSubscriber", 0)),
             "twitterID": None,
-            "googleID": None,
+            "googleID": row.get("googleId"),
             "appleID": None,
             "facebookID": None,
             "role": row.get("role", 0),
@@ -150,10 +171,7 @@ class User:
                 "isMemberOfTeamAmino": row.get("isTeamMember", False),
             }
             | extensions,
-            "moodSticker": (
-                # None if ndcId == 0 else row["mood"]
-                None
-            ),  # [TODO]: check wtf is this
+            "moodSticker": mood_sticker(row, ndcId),
             "consecutiveCheckInDays": (
                 # None if ndcId == 0 else row["consecutiveDaysOfCheckIns"]
                 None
@@ -248,10 +266,7 @@ class User:
                 },
             }
             | extensions,
-            "moodSticker": (
-                # None if ndcId == 0 else row["mood"]
-                None
-            ),  # [TODO]: check wtf is this
+            "moodSticker": mood_sticker(row, ndcId),
             "consecutiveCheckInDays": (
                 # None if ndcId == 0 else row["consecutiveDaysOfCheckIns"]
                 None
@@ -324,9 +339,7 @@ class User:
             "reputation": 0 if ndcId == 0 else row.get("reputation", 0),
             "level": 0 if ndcId == 0 else get_level(row.get("reputation", 0)),
             "mood": None if ndcId == 0 else row.get("mood"),
-            "moodSticker": (
-                None if ndcId == 0 else row.get("moodStickerId")
-            ),  # [TODO]: make full sticker object (id not show sticker on app)
+            "moodSticker": mood_sticker(row, ndcId),
             "content": ((row.get("description") or "").strip()),
             "joinedCount": len(row["following"]),
             "followingStatus": followingStatus,

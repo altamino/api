@@ -48,10 +48,17 @@ async def staff_level(db, ndcId: int, uid: str | None) -> int:
 async def profile(db, ndcId: int, uid: str | None, viewer: str | None = None):
     if not uid:
         return None
-    table = db.get(f"x{ndcId}", "Users") if ndcId else db.get(table="Users")
+    table = db.get(f"x{ndcId}", "Users")
     row = await table.find_one({"id": uid})
     if not row:
         return None
+    if not ndcId:
+        account = await db.get(table="Users").find_one({"id": uid})
+        if not account:
+            return None
+        row = account | row
+        if account.get("status", 0) in (9, 10):
+            row["status"] = account["status"]
     from objects import User
 
     return User.GetUserInfo(row, ndcId=ndcId, triggerUserId=viewer)

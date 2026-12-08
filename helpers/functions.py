@@ -38,17 +38,28 @@ def is_app_link(url: str) -> bool:
     """
     to avoid external links
     """
-    if not url:
+    if not isinstance(url, str) or not url or len(url) > 2048:
+        return False
+    # Backslashes and whitespace parse differently across clients; reject them.
+    if "\\" in url or any(c.isspace() for c in url):
         return False
 
-    if not url.startswith(("http://", "https://")):
-        url = "https://" + url
-
-    parsed = urlparse(url).hostname
-    if not parsed:
+    candidate = url if url.startswith(("http://", "https://")) else "https://" + url
+    try:
+        parsed = urlparse(candidate)
+        port = parsed.port
+    except ValueError:
         return False
 
-    return parsed == Config.SITE_DOMAIN or parsed.endswith("." + Config.SITE_DOMAIN)
+    if parsed.scheme != "https" or parsed.username or parsed.password:
+        return False
+    if port not in (None, 443):
+        return False
+
+    host = parsed.hostname
+    if not host or not Config.SITE_DOMAIN:
+        return False
+    return host == Config.SITE_DOMAIN or host.endswith("." + Config.SITE_DOMAIN)
 
 
 def detect_file_ext(data: bytes) -> str | None:

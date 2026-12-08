@@ -1,4 +1,5 @@
 from json import dumps
+from helpers.chat_media_metadata import preview_content
 
 
 class Push:
@@ -29,7 +30,7 @@ class Push:
     @staticmethod
     def ChatMessage(chat: dict, message: dict, author: dict, ndcId: int = 0) -> dict:
         nickname = author.get("nickname") or ""
-        content = message.get("content") or "[Attachment]"
+        content = preview_content(message.get("content")) or "[Attachment]"
         title = chat.get("title")
 
         return Push.Payload(

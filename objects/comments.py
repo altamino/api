@@ -3,6 +3,27 @@ from .medialist import MediaList
 from services.store import StoreService
 
 
+async def _author(xndcid_users, uid):
+    """Commenters with no row in this community used to come back as {} and GetUserInfo broke the whole
+    comment list (KeyError 'id'). Only the community profile is ever shown: with no row, a blank
+    placeholder (nothing from the global account)."""
+    row = await xndcid_users.find_one({"id": uid})
+    if row and row.get("id"):
+        return row
+    return {
+        "id": uid,
+        "nickname": "",
+        "status": 10,
+        "createdTime": "2020-01-01T00:00:00Z",
+        "modifiedTime": "2020-01-01T00:00:00Z",
+        "whoFollows": [],
+        "following": [],
+        "followers": [],
+        "allowanceWriteToPM": False,
+        "allowanceWriteToWall": False,
+    }
+
+
 class Comments:
     @staticmethod
     async def Parent(
@@ -23,7 +44,7 @@ class Comments:
             1 if triggerUserId in upvotes else -1 if triggerUserId in downvotes else 0
         )
 
-        author = await xndcid_users.find_one({"id": row["authorId"]}) or {}
+        author = await _author(xndcid_users, row["authorId"])
         async with await StoreService.create(row["authorId"], ndcId) as svc:
             author["iconFrame"] = await svc.frame_icon(author.get("frameId"))
 
@@ -64,7 +85,7 @@ class Comments:
             1 if triggerUserId in upvotes else -1 if triggerUserId in downvotes else 0
         )
 
-        author = await xndcid_users.find_one({"id": row["authorId"]}) or {}
+        author = await _author(xndcid_users, row["authorId"])
         async with await StoreService.create(row["authorId"], ndcId) as svc:
             author["iconFrame"] = await svc.frame_icon(author.get("frameId"))
 

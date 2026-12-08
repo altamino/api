@@ -13,6 +13,7 @@ from helpers.store import (
     TYPE_TO_GROUP,
 )
 from objects.types.store import RestrictType, StoreItemType, PurchaseError
+from helpers import plus_frames
 
 
 class PurchaseResult:
@@ -36,7 +37,18 @@ def _id_field(object_type: int) -> str | None:
     return StoreItemType.TYPE_INFO.get(object_type, (None, None))[1]
 
 
+HIDDEN = 1  # status set from the AltTeam store screen
+
+
 def _catalog_query(group_id: str) -> dict:
+    if group_id == "avatar-frame":
+        # Comes with Amino+, not sold in the store.
+        return {
+            "frameId": {"$ne": plus_frames.INVISIBLE_FRAME_ID},
+            "status": {"$ne": HIDDEN},
+        }
+    if group_id == "chat-bubble":
+        return {"status": {"$ne": HIDDEN}}
     if group_id != "sticker":
         return {}
     # Native types: 1 = normal store pack, 2 = personal, 3 = user/community-created.
@@ -55,6 +67,21 @@ class StoreService:
         self.uid = uid
         self.ndcId = ndcId
         self._worn: dict | None = None
+        self._plus: bool | None = None
+
+    async def _is_plus(self) -> bool:
+        if self._plus is None:
+            self._plus = await plus_frames.is_plus(self.db, self.uid)
+        return self._plus
+
+    async def _with_plus_frame(self, own_map: dict) -> dict:
+        """Amino+ accounts own the invisible frame while the membership lasts."""
+        if plus_frames.INVISIBLE_FRAME_ID not in own_map and await self._is_plus():
+            own_map = {
+                **own_map,
+                plus_frames.INVISIBLE_FRAME_ID: plus_frames.ownership(self.uid),
+            }
+        return own_map
 
     @classmethod
     async def create(cls, uid: str, ndcId: int = 0) -> "StoreService":
@@ -101,7 +128,13 @@ class StoreService:
         return (await self._worn_ids()).get(id_field)
 
     async def _owned_map_by_object(self, object_type: int, ids: list[str]) -> dict:
-        return await get_ownership_map(self.db, self.uid, object_type, ids)
+        own_map = await get_ownership_map(self.db, self.uid, object_type, ids)
+        if (
+            object_type == StoreItemType.AvatarFrame
+            and plus_frames.INVISIBLE_FRAME_ID in ids
+        ):
+            own_map = await self._with_plus_frame(own_map)
+        return own_map
 
     def _decorate(
         self,
@@ -203,7 +236,10 @@ class StoreService:
         frame = apply_ownership(frame, "frameId", own_map)
         frame = mark_activated(frame, "frameId", await self._active_id_for("frameId"))
         return build_avatar_frame_response(
-            frame, price=frame.get("price", 0), ndcId=self.ndcId
+            frame,
+            price=frame.get("price", 0),
+            restrictType=frame.get("restrictType"),
+            ndcId=self.ndcId,
         )
 
     async def get_chat_bubble(self, bubble_id: str) -> dict | None:
@@ -230,20 +266,37 @@ class StoreService:
         )
         own_docs = await cursor.to_list(length=None)
         own_map = {d["objectId"]: d for d in own_docs}
+        if object_type == StoreItemType.AvatarFrame:
+            own_map = await self._with_plus_frame(own_map)
         return own_map, list(own_map.keys())
 
     async def list_my_avatar_frames(self, start: int = 0, size: int = 20) -> list[dict]:
         own_map, owned_ids = await self._owned_docs(StoreItemType.AvatarFrame)
-        docs = (
-            await self._collection("AvatarFrames")
-            .find(
-                {"frameId": {"$in": owned_ids}},
-                {"_id": 0},
+        invisible = plus_frames.INVISIBLE_FRAME_ID
+        # The invisible frame goes first (right after the app's own default); the rest keep their order and
+        # paging shifts by one so no frame repeats or goes missing between pages.
+        first = []
+        if invisible in owned_ids:
+            first = (
+                await self._collection("AvatarFrames")
+                .find({"frameId": invisible}, {"_id": 0})
+                .to_list(length=1)
             )
-            .skip(start)
-            .limit(size)
-            .to_list(length=size)
-        )
+        lead = len(first)
+        docs = first[:1] if start == 0 else []
+        skip = max(0, start - lead)
+        limit = max(0, size - len(docs))
+        if limit:
+            docs += (
+                await self._collection("AvatarFrames")
+                .find(
+                    {"frameId": {"$in": [i for i in owned_ids if i != invisible]}},
+                    {"_id": 0},
+                )
+                .skip(skip)
+                .limit(limit)
+                .to_list(length=limit)
+            )
         active_id = await self._active_id_for("frameId")
         result = []
         for d in docs:
@@ -251,7 +304,10 @@ class StoreService:
             d = mark_activated(d, "frameId", active_id)
             result.append(
                 build_avatar_frame_response(
-                    d, price=d.get("price", 0), ndcId=self.ndcId
+                    d,
+                    price=d.get("price", 0),
+                    restrictType=d.get("restrictType"),
+                    ndcId=self.ndcId,
                 )["avatarFrame"]
             )
         return result
@@ -378,6 +434,11 @@ class StoreService:
         return rows
 
     async def _owns(self, object_type: int, object_id: str) -> bool:
+        if (
+            object_type == StoreItemType.AvatarFrame
+            and object_id == plus_frames.INVISIBLE_FRAME_ID
+        ):
+            return await self._is_plus()  # Amino+ only, even if a store row exists
         doc = await self._collection("UserStoreItems").find_one(
             {"uid": self.uid, "objectType": object_type, "objectId": object_id},
             {"_id": 1},
@@ -446,6 +507,13 @@ class StoreService:
             )
             return PurchaseResult(store_item=store_item)
 
+        # hidden by the AltTeam store screen: off the shelf, buyers keep theirs
+        if item.get("status") == HIDDEN and object_type in (
+            StoreItemType.AvatarFrame,
+            StoreItemType.ChatBubble,
+        ):
+            return PurchaseResult(error_code="invalid")
+
         if object_type == StoreItemType.StickerCollection:
             catalog_item = await self._collection("StickerCollections").find_one(
                 {"$and": [_catalog_query("sticker"), {"collectionId": object_id}]},
@@ -470,6 +538,26 @@ class StoreService:
                     error_code=PurchaseError.MEMBERSHIP_NOT_SATISFIED,
                     error_message="Membership required",
                 )
+
+        if (
+            restrict_type == RestrictType.COIN
+            and price > 0
+            and item.get("discountStatus") == 1
+            and isinstance(item.get("discountValue"), int)
+            and 0 <= item["discountValue"] < price
+        ):
+            # Amino+ price (what the app shows A+ members as restrictionInfo.discountValue)
+            from helpers.profile_badges import plus_active
+
+            buyer = (
+                await self._collection("Users").find_one(
+                    {"id": self.uid},
+                    {"isPaidSubscriber": 1, "aminoPlus": 1, "adminPlus": 1},
+                )
+                or {}
+            )
+            if plus_active(buyer) or buyer.get("isPaidSubscriber"):
+                price = item["discountValue"]
 
         if restrict_type == RestrictType.COIN and price > 0:
             result = await self._collection("Users").update_one(

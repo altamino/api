@@ -10,11 +10,17 @@ turtle = APIRouter()
 turnstile = AsyncTurnstile(Config.TURNSTILE_TOKEN)
 templates = Jinja2Templates(directory="templates")
 
+# The only path segment ever interpolated into the captcha page. Anything else is
+# rejected instead of being echoed into the JavaScript.
+ALLOWED_WHY = {None, "email"}
+
 
 # GET /turtle/hello - serve the captcha page
 @turtle.get("/turtle/hello")
 @turtle.get("/turtle/hello/{why}")
 async def turnstile_page(request: Request, inspector: str = None, why: str = None):
+    if why not in ALLOWED_WHY:
+        return templates.TemplateResponse(request=request, name="error.html")
     if inspector:
         return templates.TemplateResponse(
             request=request,
@@ -28,15 +34,25 @@ async def turnstile_page(request: Request, inspector: str = None, why: str = Non
 @turtle.post("/turtle/validate")
 @turtle.post("/turtle/validate/{why}")
 async def turnstile_validation(request: Request, why: str = None):
-    data = await request.json()
-    turtle, inspector = data["turtle"], data["inspector"]
+    try:
+        data = await request.json()
+        token = data["turtle"]
+        inspector = data["inspector"]
+        if not isinstance(token, str) or not isinstance(inspector, str):
+            raise ValueError
+    except Exception:
+        return TurtleAnswers.ERR("Invalid captcha request.")
 
-    response = await turnstile.validate(turtle)
-    if response.cdata != data["inspector"]:
-        return TurtleAnswers.ERR("You can't get different inspectors.")
+    try:
+        response = await turnstile.validate(token)
+    except Exception:
+        return TurtleAnswers.ERR("Captcha verification is unavailable.")
+    # A rejected token must not pass just because cdata happens to match.
+    if not getattr(response, "success", False) or response.cdata != inspector:
+        return TurtleAnswers.ERR("Captcha verification failed.")
 
-    turtle = await CacheProcessor.Get(inspector, prefix="turtlelimiter:")
-    if turtle is None:
+    cached = await CacheProcessor.Get(inspector, prefix="turtlelimiter:")
+    if cached is None:
         return TurtleAnswers.ERR("This inspector is not working on this case.")
 
     if why == "email":

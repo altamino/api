@@ -67,8 +67,12 @@ class UserRole:
     def is_valid_role(cls, role: int) -> bool:
         """
         Verify if the given role ID exists within the allowed platform roles.
+
+        ``type(role) is int`` matters: ``True`` equals ``0`` and ``555.0`` equals
+        ``555`` in Python, so without it a JSON ``false`` or ``555.0`` would pass
+        and be stored as a role.
         """
-        return role in cls.ALLOWED_ROLES
+        return type(role) is int and role in cls.ALLOWED_ROLES
 
     @classmethod
     def is_privileged_role(cls, role: int) -> bool:
@@ -97,3 +101,18 @@ class UserRole:
         Check if the user has platform-wide management permissions.
         """
         return role in cls.GODS
+
+    # Rank among global roles for "may X act on Y" checks. Service roles
+    # (250/251/253/254) deliberately have no rank.
+    STAFF_RANK = {AltAminoMod: 1, AltAminoAdmin: 2, AltAminoStaff: 3}
+
+    @classmethod
+    def staff_rank(cls, role) -> int:
+        if type(role) is not int:
+            return 0
+        return cls.STAFF_RANK.get(role, 0)
+
+    @classmethod
+    def can_act_on(cls, actor_role, target_role) -> bool:
+        """True only if the actor outranks the target (equal/unknown is refused)."""
+        return cls.staff_rank(actor_role) > cls.staff_rank(target_role)

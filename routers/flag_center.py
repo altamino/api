@@ -1,18 +1,9 @@
-"""Reports and the native review queue (FlagReportOptionDialog / FlagLogListFragment, APK 3.4).
-
-Members report with POST /x{ndcId}/s/flag (global: POST /g/s/g-flag) using
-{objectId, objectType, flagType, message, parentId, parentType, mediaList}. Only community
-staff read the queue, the per-object logs and resolve them; acting on the reported item still
-goes through the existing moderation tools.
-"""
-
 from time import time as timestamp
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Request
 from pymongo import DESCENDING
 
-from helpers.routers.cachable import CachableRoute
 from helpers.community_access import (
     is_member,
     now_iso,
@@ -24,6 +15,7 @@ from helpers.community_access import (
 from helpers.database.mongo import Database
 from helpers.decorators.turtlelimit import TurtleTime, turtlelimiter
 from helpers.decorators.validauth import validauth_required
+from helpers.routers.cachable import CachableRoute
 from objects import Base, Blog, Errors, MediaList
 
 flag_center = APIRouter()
@@ -71,6 +63,13 @@ async def _owner(
         )
         return (row or {}).get("hostId")
     if object_type == 7 and parent_id:
+        # The chat id becomes part of a collection name, so it has to be a
+        # plain uuid: anything else makes pymongo raise InvalidName.
+        try:
+            if str(UUID(str(parent_id))) != str(parent_id):
+                return None
+        except (ValueError, AttributeError, TypeError):
+            return None
         row = await db.get(f"x{ndcId}", f"_Chat:{parent_id}").find_one(
             {"messageId": object_id}, {"authorId": 1}
         )
@@ -91,7 +90,7 @@ async def submit_flag(request: Request, ndcId: int = 0):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        data = request.state.json_body
         object_id = str(data["objectId"])[:150]
         object_type = int(data.get("objectType", 0))
         flag_type = int(data.get("flagType", 200))
@@ -102,6 +101,14 @@ async def submit_flag(request: Request, ndcId: int = 0):
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     if object_type not in OBJECT_TYPES or not object_id:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+    # parentId ends up in the name of a MongoDB collection, so only a plain
+    # uuid may be stored there.
+    if parent_id is not None:
+        try:
+            if str(UUID(str(parent_id))) != str(parent_id):
+                return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+        except (ValueError, AttributeError, TypeError):
+            return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     media = []
     for item in (data.get("mediaList") or [])[:5]:
         try:
@@ -299,7 +306,7 @@ async def resolve_flags(request: Request, objectId: str, ndcId: int = 0):
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
-        data = await request.json()
+        data = request.state.json_body
     except Exception:
         data = {}
     resolve_type = data.get("resolveType")
@@ -309,6 +316,21 @@ async def resolve_flags(request: Request, objectId: str, ndcId: int = 0):
         if not await _require_staff(db, ndcId, uid):
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
         table = db.get(f"x{ndcId}", "Flags")
+        # A moderator may not resolve complaints filed against themselves.
+        pending = await table.find_one(
+            {"objectId": objectId, "status": "pending"},
+            {"objectType": 1, "parentId": 1},
+        )
+        if pending:
+            owner = await _owner(
+                db,
+                ndcId,
+                pending.get("objectType", 0),
+                objectId,
+                pending.get("parentId"),
+            )
+            if owner and owner == uid:
+                return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
         result = await table.update_many(
             {"objectId": objectId, "status": "pending"},
             {
