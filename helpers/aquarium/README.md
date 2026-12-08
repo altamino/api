@@ -8,3 +8,4 @@ If no keys in env setted up, it will just generate random keys each start up, so
 
 - AES-128 / AES-192 / AES-256 (named Aether)
 - fernet (named Ferret)
+- blake (actually blake what we use but just much simpler)
