@@ -8,7 +8,6 @@ dependencies = [
     "aiofiles>=25.1.0",
     "asyncio>=4.0.0",
     "boto3>=1.42.75",
-    "brotli-asgi>=1.6.0",
     "certifi>=2026.2.25",
     "cloudstile>=2.0.2",
     "cryptography>=49.0.0",

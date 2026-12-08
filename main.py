@@ -9,11 +9,11 @@ from contextlib import asynccontextmanager
 from urllib.parse import parse_qs
 
 import orjson
-from brotli_asgi import BrotliMiddleware
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, ORJSONResponse, RedirectResponse
+from starlette.middleware.gzip import GZipMiddleware
 
 from helpers.billing_audit import billing_audit_loop
 from helpers.billing_rtdn import rtdn_loop
@@ -442,9 +442,7 @@ app.include_router(permalink_preview)
 app.include_router(static_things)
 app.include_router(live_detail_router, prefix="/api/v1")
 
-# brotli can break amino libraries, but it's easy to fix
-# either enable support for brotli, or just remove "brotli" from headers
-app.add_middleware(BrotliMiddleware, quality=2, minimum_size=1024, gzip_fallback=True)
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],  # dont be like us, configure it, im lazy to do it rn

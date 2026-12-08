@@ -51,6 +51,46 @@ COMMUNITY_INDEXES = {
         ),
     ),
     "Reactions": (("target_createdTime_idx", [("target", 1), ("createdTime", 1)]),),
+    "ItemCategories": (
+        (
+            "perf_status_position_v1",
+            [("status", 1), ("position", 1), ("createdTime", 1)],
+        ),
+        ("perf_parent_status_v1", [("parentCategoryId", 1), ("status", 1)]),
+    ),
+    "BlogCategories": (
+        (
+            "perf_status_position_v1",
+            [("status", 1), ("position", 1), ("createdTime", 1)],
+        ),
+        ("perf_category_v1", [("categoryId", 1)]),
+    ),
+    "MembershipRequests": (
+        ("perf_uid_status_v1", [("uid", 1), ("status", 1)]),
+        ("perf_request_v1", [("requestId", 1)]),
+    ),
+    "KnowledgeBaseRequests": (
+        ("perf_request_v1", [("requestId", 1)]),
+        ("perf_status_modified_v1", [("status", 1), ("modifiedTime", -1)]),
+        ("perf_uid_modified_v1", [("uid", 1), ("modifiedTime", -1)]),
+    ),
+    "SharedFiles": (("perf_fileid_status_v1", [("fileId", 1), ("status", 1)]),),
+    "SharedFolders": (
+        (
+            "perf_status_position_v1",
+            [("status", 1), ("position", 1), ("createdTime", -1)],
+        ),
+        ("perf_folderid_v1", [("folderId", 1)]),
+        ("perf_fileids_v1", [("fileIds", 1)]),
+    ),
+    "ItemPins": (("perf_uid_v1", [("uid", 1)]),),
+    "Flags": (
+        ("perf_status_created_v1", [("status", 1), ("createdTime", -1)]),
+        (
+            "perf_object_reporter_v1",
+            [("objectId", 1), ("reporterUid", 1), ("status", 1)],
+        ),
+    ),
 }
 
 # The global ``Users`` database keeps only the profile composite; the extras
