@@ -148,10 +148,14 @@ def bbnonsfw(
                     else Config.MAX_FILE_SIZE
                 )
                 if len(body) > limit:
-                    logging.getLogger("altamino").info("Media upload rejected: size limit")
+                    logging.getLogger("altamino").info(
+                        "Media upload rejected: size limit"
+                    )
                     return Errors.BigMediaContent()
                 if await bbnonsfw_manual_check(body):
-                    logging.getLogger("altamino").info("Media upload rejected: moderation verdict")
+                    logging.getLogger("altamino").info(
+                        "Media upload rejected: moderation verdict"
+                    )
                     return Errors.NSFWContent()
             return await func(*args, **kwargs)
 

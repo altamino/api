@@ -60,10 +60,17 @@ def _ensure_message_index(collection) -> None:
                 _indexed.discard(key)
                 return
             complete = True
-            for field, direction, name in (("messageId", 1, "messageId_1"), ("timestamp", -1, "timestamp_-1")):
-                if any(v.get("key") and v["key"][0][0] == field
-                       and not v.get("sparse") and not v.get("partialFilterExpression")
-                       for v in indexes.values()):
+            for field, direction, name in (
+                ("messageId", 1, "messageId_1"),
+                ("timestamp", -1, "timestamp_-1"),
+            ):
+                if any(
+                    v.get("key")
+                    and v["key"][0][0] == field
+                    and not v.get("sparse")
+                    and not v.get("partialFilterExpression")
+                    for v in indexes.values()
+                ):
                     continue
                 try:
                     await collection.create_index([(field, direction)], name=name)
@@ -115,6 +122,7 @@ class Database:
         collection = _handle(self.__connection, database, table)
         if table == "Users":
             from helpers.index_maintenance import ensure_user_index
+
             ensure_user_index(collection)
         if table.startswith("_Chat:"):
             _ensure_message_index(collection)

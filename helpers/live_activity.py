@@ -1,12 +1,15 @@
 """REST live-layer uses the same validated activity semantics as native WS."""
+
 import json
 from datetime import datetime, timedelta, timezone
 from helpers.database.redis import get as get_redis
 from helpers.native_access import NativeAccess, NativeError, native_id
 from helpers.database.mongo import Database
 
+
 class LiveReader:
-    def __init__(self, access): self.access = access
+    def __init__(self, access):
+        self.access = access
 
     async def resource(self, uid, ndc, path):
         if path.startswith("chat-thread/"):
@@ -14,12 +17,20 @@ class LiveReader:
         elif path and "/" in path:
             kind, target_id = path.split("/", 1)
             native_id(target_id)
-            collection = "Users" if kind == "user-profile" else (
-                "Blogs" if kind in ("blog", "quiz", "poll", "wiki", "item") else None)
+            collection = (
+                "Users"
+                if kind == "user-profile"
+                else (
+                    "Blogs"
+                    if kind in ("blog", "quiz", "poll", "wiki", "item")
+                    else None
+                )
+            )
             if collection is None:
                 raise NativeError("This activity resource is not implemented.", 109)
             row = await (await self.access.collection(ndc, collection)).find_one(
-                {"id": target_id, "status": {"$nin": [5, 9, 10]}}, {"id": 1})
+                {"id": target_id, "status": {"$nin": [5, 9, 10]}}, {"id": 1}
+            )
             if not row:
                 raise NativeError("Activity resource is unavailable.", 109)
 
@@ -27,20 +38,25 @@ class LiveReader:
         redis = get_redis()
         cursor = 0
         while True:
-            cursor, keys = await redis.scan(cursor=cursor, match=f"x{ndc}:activity:*", count=2048)
+            cursor, keys = await redis.scan(
+                cursor=cursor, match=f"x{ndc}:activity:*", count=2048
+            )
             for offset in range(0, len(keys), 256):
-                for raw in await redis.mget(keys[offset:offset+256]):
+                for raw in await redis.mget(keys[offset : offset + 256]):
                     if not raw:
                         continue
                     try:
                         e = json.loads(raw)
                     except (TypeError, ValueError):
                         continue
-                    if (isinstance(e, dict) and e.get("visible")
-                            and isinstance(e.get("uid"), str)
-                            and isinstance(e.get("path"), str)
-                            and isinstance(e.get("actions"), list)
-                            and all(isinstance(a, str) for a in e["actions"])):
+                    if (
+                        isinstance(e, dict)
+                        and e.get("visible")
+                        and isinstance(e.get("uid"), str)
+                        and isinstance(e.get("path"), str)
+                        and isinstance(e.get("actions"), list)
+                        and all(isinstance(a, str) for a in e["actions"])
+                    ):
                         yield e
             if not cursor:
                 break
@@ -50,20 +66,38 @@ class LiveReader:
         visibility = {}
         foreground = {}
         channel_topics = {
-            "users-live-chatting": [1], "users-live-chatting-private": [1],
-            "users-vv-chatting": [3, 4], "users-vv-chatting-private": [3, 4],
-            "users-watching-videos": [5], "users-watching-videos-private": [5],
+            "users-live-chatting": [1],
+            "users-live-chatting-private": [1],
+            "users-vv-chatting": [3, 4],
+            "users-vv-chatting-private": [3, 4],
+            "users-watching-videos": [5],
+            "users-watching-videos-private": [5],
         }
         if topic in channel_topics:
             threshold = datetime.now(timezone.utc) - timedelta(seconds=90)
             types = channel_topics[topic]
             private = topic.endswith("-private")
-            async for channel in (await self.access.global_collection("WsChannelState")).find({
-                    "ndcId": ndc, "channelType": {"$in": types},
-                    "members.lastSeen": {"$gt": threshold}}):
+            async for channel in (
+                await self.access.global_collection("WsChannelState")
+            ).find(
+                {
+                    "ndcId": ndc,
+                    "channelType": {"$in": types},
+                    "members.lastSeen": {"$gt": threshold},
+                }
+            ):
                 tid = channel.get("threadId")
-                room = await (await self.access.collection(ndc, "Chats")).find_one({"id": tid}) or {}
-                if not room or room.get("status", 0) in (5, 9, 10) or room.get("channelType", channel.get("channelType")) not in types:
+                room = (
+                    await (await self.access.collection(ndc, "Chats")).find_one(
+                        {"id": tid}
+                    )
+                    or {}
+                )
+                if (
+                    not room
+                    or room.get("status", 0) in (5, 9, 10)
+                    or room.get("channelType", channel.get("channelType")) not in types
+                ):
                     continue
                 if (room.get("chatType") != 2) != private:
                     continue
@@ -76,7 +110,10 @@ class LiveReader:
                         continue
                 for member in channel.get("members", []):
                     seen = member.get("lastSeen")
-                    if not isinstance(seen, datetime) or seen.replace(tzinfo=seen.tzinfo or timezone.utc) <= threshold:
+                    if (
+                        not isinstance(seen, datetime)
+                        or seen.replace(tzinfo=seen.tzinfo or timezone.utc) <= threshold
+                    ):
                         continue
                     try:
                         await self.access.room(member["uid"], ndc, tid)
@@ -94,7 +131,7 @@ class LiveReader:
                     f"x{ndc}:chat:{topic.rsplit(':', 1)[1]}:{kind}"
                 )
             )
-        candidates=[]
+        candidates = []
         room_rows = {}
         if raw_cache is None:
             entries = [e async for e in self._raw_entries(ndc)]
@@ -173,39 +210,63 @@ class LiveReader:
                 candidates.append(e)
         # Discard unrelated activities before expensive access/resource checks.
         # Visibility remains freshly verified for every snapshot.
-        allowed=await self.access.visible_targets({e["uid"] for e in candidates},ndc)
-        resources={}
+        allowed = await self.access.visible_targets({e["uid"] for e in candidates}, ndc)
+        resources = {}
         for e in candidates:
-            uid=e["uid"]
+            uid = e["uid"]
             if uid not in allowed:
                 continue
             try:
                 if e.get("requiresForeground"):
                     if uid not in foreground:
-                        foreground[uid]=await self.access.foreground(uid,ndc)
+                        foreground[uid] = await self.access.foreground(uid, ndc)
                     if not foreground[uid]:
                         continue
-                key=(uid,e["path"])
+                key = (uid, e["path"])
                 if key not in resources:
                     try:
-                        await self.resource(uid,ndc,e["path"])
-                        resources[key]=True
-                    except (NativeError,KeyError):
-                        resources[key]=False
+                        await self.resource(uid, ndc, e["path"])
+                        resources[key] = True
+                    except (NativeError, KeyError):
+                        resources[key] = False
                 if resources[key]:
                     uids.add(uid)
-            except (NativeError,KeyError):
+            except (NativeError, KeyError):
                 continue
         return uids
 
+
 async def activity_users(ndc, topic, viewer=None, visitor=False, *, raw_cache=None):
     category = topic.split(":", 2)[-1] if topic.startswith("ndtopic:") else topic
-    allowed = {"users-live-chatting-private", "users-vv-chatting", "users-vv-chatting-private", "users-watching-videos", "users-watching-videos-private", "online-members", "users-chatting", "users-chatting-private", "users-browsing-blogs", "users-browsing-pages", "users-browsing-items", "users-browsing-item", "users-browsing-user-profiles", "users-playing-quizzes", "users-polling-polls", "users-commenting-blogs", "users-voting-blogs", "users-live-chatting"}
+    allowed = {
+        "users-live-chatting-private",
+        "users-vv-chatting",
+        "users-vv-chatting-private",
+        "users-watching-videos",
+        "users-watching-videos-private",
+        "online-members",
+        "users-chatting",
+        "users-chatting-private",
+        "users-browsing-blogs",
+        "users-browsing-pages",
+        "users-browsing-items",
+        "users-browsing-item",
+        "users-browsing-user-profiles",
+        "users-playing-quizzes",
+        "users-polling-polls",
+        "users-commenting-blogs",
+        "users-voting-blogs",
+        "users-live-chatting",
+    }
     import re
-    if category not in allowed and not re.fullmatch(r"users-browsing-(?:blog|item|user-profile)-at:[0-9a-f-]{36}", category):
+
+    if category not in allowed and not re.fullmatch(
+        r"users-browsing-(?:blog|item|user-profile)-at:[0-9a-f-]{36}", category
+    ):
         raise NativeError("Unsupported topic.", 109)
     db = await Database().init()
-    access = NativeAccess(); access.db = db
+    access = NativeAccess()
+    access.db = db
     try:
         if visitor:
             # Public community seen by a non-member: only the online list, nothing about chats or pages.
@@ -216,7 +277,9 @@ async def activity_users(ndc, topic, viewer=None, visitor=False, *, raw_cache=No
         reader = LiveReader(access)
         if category == "online-members":
             uids = set()
-            async for key in get_redis().scan_iter(match=f"x{ndc}:online:*", count=2048):
+            async for key in get_redis().scan_iter(
+                match=f"x{ndc}:online:*", count=2048
+            ):
                 key = key.decode() if isinstance(key, bytes) else key
                 uids.add(key.rsplit(":", 1)[-1])
             # Same fresh membership/privacy checks, in bounded batches instead of
@@ -225,6 +288,8 @@ async def activity_users(ndc, topic, viewer=None, visitor=False, *, raw_cache=No
         if "-at:" in category:
             kind, target = category.removeprefix("users-browsing-").split("-at:", 1)
             await reader.resource(viewer, ndc, kind + "/" + target)
-        return sorted(await reader.snapshot_ids(ndc, category, viewer, raw_cache=raw_cache))
+        return sorted(
+            await reader.snapshot_ids(ndc, category, viewer, raw_cache=raw_cache)
+        )
     finally:
         db.close()

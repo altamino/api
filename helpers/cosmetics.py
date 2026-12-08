@@ -7,6 +7,7 @@ Effects: community choice, then global. The built-in particle effects are free; 
 helpers/profile_effects.py) are bought with coins.
 Members can't create or rename titles; they may reorder and recolor the ones they were given.
 """
+
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -18,6 +19,8 @@ from helpers import plus_switch
 def plus_active(user, now=None):
     """Custom name colors: Amino+, unless the team opened the feature (plus_switch "name_style")."""
     return _plus_active(user, now) if plus_switch.plus_only("name_style") else True
+
+
 from objects.types import UserRole
 
 HEX = re.compile(r"#[0-9A-Fa-f]{6}")
@@ -26,12 +29,27 @@ INACTIVE_STATUS = (5, 9, 10)
 EFFECTS = {
     "confetti": {"pt": "Confete", "es": "Confeti", "en": "Confetti", "fr": "Confettis"},
     "snow": {"pt": "Neve", "es": "Nieve", "en": "Snowfall", "fr": "Neige"},
-    "sakura": {"pt": "Pétalas de sakura", "es": "Pétalos de sakura", "en": "Sakura petals", "fr": "Pétales de sakura"},
+    "sakura": {
+        "pt": "Pétalas de sakura",
+        "es": "Pétalos de sakura",
+        "en": "Sakura petals",
+        "fr": "Pétales de sakura",
+    },
     "hearts": {"pt": "Corações", "es": "Corazones", "en": "Hearts", "fr": "Cœurs"},
-    "stars": {"pt": "Chuva de estrelas", "es": "Lluvia de estrellas", "en": "Starfall", "fr": "Pluie d'étoiles"},
+    "stars": {
+        "pt": "Chuva de estrelas",
+        "es": "Lluvia de estrellas",
+        "en": "Starfall",
+        "fr": "Pluie d'étoiles",
+    },
     "embers": {"pt": "Brasas", "es": "Brasas", "en": "Embers", "fr": "Braises"},
     "bubbles": {"pt": "Bolhas", "es": "Burbujas", "en": "Bubbles", "fr": "Bulles"},
-    "sparkles": {"pt": "Brilhos", "es": "Destellos", "en": "Sparkles", "fr": "Étincelles"},
+    "sparkles": {
+        "pt": "Brilhos",
+        "es": "Destellos",
+        "en": "Sparkles",
+        "fr": "Étincelles",
+    },
     "aurora": {"pt": "Aurora", "es": "Aurora", "en": "Aurora", "fr": "Aurore"},
     "pixels": {"pt": "Pixels", "es": "Píxeles", "en": "Pixels", "fr": "Pixels"},
 }
@@ -39,14 +57,29 @@ EFFECTS = {
 
 # the app's ready-made name colors (ProfileStudio SOLID + GRADIENT): free for everyone
 PRESET_STYLES = {
-    ("#FF4D6D",), ("#FF8A3D",), ("#FFC233",), ("#9BE15D",), ("#2EC4B6",), ("#3DA5FF",), ("#5B6CFF",), ("#9B5DE5",), ("#F15BB5",),
-    ("#FF4D6D", "#FFC233"), ("#00F5D4", "#3DA5FF"), ("#5B6CFF", "#F15BB5"), ("#2EC4B6", "#9B5DE5"), ("#FF5E3A", "#FFD166"),
+    ("#FF4D6D",),
+    ("#FF8A3D",),
+    ("#FFC233",),
+    ("#9BE15D",),
+    ("#2EC4B6",),
+    ("#3DA5FF",),
+    ("#5B6CFF",),
+    ("#9B5DE5",),
+    ("#F15BB5",),
+    ("#FF4D6D", "#FFC233"),
+    ("#00F5D4", "#3DA5FF"),
+    ("#5B6CFF", "#F15BB5"),
+    ("#2EC4B6", "#9B5DE5"),
+    ("#FF5E3A", "#FFD166"),
     ("#FF006E", "#9B5DE5"),
 }
 
 
 def is_preset(value):
-    return isinstance(value, (list, tuple)) and tuple(c.upper() for c in value if isinstance(c, str)) in PRESET_STYLES
+    return (
+        isinstance(value, (list, tuple))
+        and tuple(c.upper() for c in value if isinstance(c, str)) in PRESET_STYLES
+    )
 
 
 def now_utc():
@@ -64,7 +97,9 @@ def colors(value):
 
 def effect_catalog(lang="en"):
     lang = lang if lang in ("pt", "es", "en", "fr") else "en"
-    return [{"effectId": k, "label": v.get(lang) or v["en"]} for k, v in EFFECTS.items()]
+    return [
+        {"effectId": k, "label": v.get(lang) or v["en"]} for k, v in EFFECTS.items()
+    ]
 
 
 async def is_manager(db, ndc_id, uid):
@@ -74,29 +109,49 @@ async def is_manager(db, ndc_id, uid):
         return False
     if UserRole.is_global_staff(user.get("role", 0)):
         return True
-    local = await db.get(f"x{ndc_id}", "Users").find_one({"id": uid}, {"role": 1, "status": 1})
-    return bool(local) and local.get("status", 0) not in INACTIVE_STATUS and UserRole.is_local_admin(local.get("role", 0))
+    local = await db.get(f"x{ndc_id}", "Users").find_one(
+        {"id": uid}, {"role": 1, "status": 1}
+    )
+    return (
+        bool(local)
+        and local.get("status", 0) not in INACTIVE_STATUS
+        and UserRole.is_local_admin(local.get("role", 0))
+    )
 
 
 async def is_member(db, ndc_id, uid):
-    local = await db.get(f"x{ndc_id}", "Users").find_one({"id": uid}, {"_id": 1, "status": 1})
+    local = await db.get(f"x{ndc_id}", "Users").find_one(
+        {"id": uid}, {"_id": 1, "status": 1}
+    )
     return bool(local) and local.get("status", 0) not in INACTIVE_STATUS
 
 
 def _style(value):
-    return {"colors": list(value["colors"])} if isinstance(value, dict) and value.get("colors") else None
+    return (
+        {"colors": list(value["colors"])}
+        if isinstance(value, dict) and value.get("colors")
+        else None
+    )
 
 
 def _effect(value):
     """Built-in effects only (store effects are resolved with their item, see _shown_effect)."""
-    return {"effectId": value["effectId"]} if isinstance(value, dict) and value.get("effectId") in EFFECTS else None
+    return (
+        {"effectId": value["effectId"]}
+        if isinstance(value, dict) and value.get("effectId") in EFFECTS
+        else None
+    )
 
 
 def _effect_id(value):
     if not isinstance(value, dict):
         return None
     effect_id = value.get("effectId")
-    return effect_id if effect_id in EFFECTS or profile_effects.valid_id(effect_id) else None
+    return (
+        effect_id
+        if effect_id in EFFECTS or profile_effects.valid_id(effect_id)
+        else None
+    )
 
 
 def _shown_effect(value, items):
@@ -105,36 +160,99 @@ def _shown_effect(value, items):
     if effect_id in EFFECTS:
         return {"effectId": effect_id}
     item = items.get(effect_id) if effect_id else None
-    return {"effectId": effect_id, "kind": "animation", "url": item["url"]} if item else None
+    return (
+        {"effectId": effect_id, "kind": "animation", "url": item["url"]}
+        if item
+        else None
+    )
 
 
 # ---------------------------------------------------------------- personal (Amino+) choices
 
+
 async def state(db, uid, lang="en", ndc_id=0):
     """Independent local choices; absent local choices inherit title/global appearance."""
-    user = await db.get(table="Users").find_one({"id": uid}, {"isPaidSubscriber": 1, "aminoPlus": 1, "adminPlus": 1,
-        "altaminoNameStyle": 1, "altaminoProfileEffect": 1}) or {}
+    user = (
+        await db.get(table="Users").find_one(
+            {"id": uid},
+            {
+                "isPaidSubscriber": 1,
+                "aminoPlus": 1,
+                "adminPlus": 1,
+                "altaminoNameStyle": 1,
+                "altaminoProfileEffect": 1,
+            },
+        )
+        or {}
+    )
     store = await profile_effects.catalog(db, uid, lang)
     items = {e["effectId"]: e for e in store}
-    out = {"plus": plus_active(user), "scope": ndc_id or 0, "effectCatalog": effect_catalog(lang), "storeEffects": store,
-           "presetsFree": True, "effectsFree": True}
-    global_choice = {"nameStyle": _style(user.get("altaminoNameStyle")),
-                     "profileEffect": _shown_effect(user.get("altaminoProfileEffect"), items)}
+    out = {
+        "plus": plus_active(user),
+        "scope": ndc_id or 0,
+        "effectCatalog": effect_catalog(lang),
+        "storeEffects": store,
+        "presetsFree": True,
+        "effectsFree": True,
+    }
+    global_choice = {
+        "nameStyle": _style(user.get("altaminoNameStyle")),
+        "profileEffect": _shown_effect(user.get("altaminoProfileEffect"), items),
+    }
     if not ndc_id:
         out.update(global_choice)
         return out
-    local = await db.get(f"x{ndc_id}", "Users").find_one({"id": uid}, {"altaminoProfileEffect": 1, "altaminoNameStyle": 1, "altaminoNameStyleMode": 1, "altaminoProfileEffectMode": 1, "titles": 1}) or {}
+    local = (
+        await db.get(f"x{ndc_id}", "Users").find_one(
+            {"id": uid},
+            {
+                "altaminoProfileEffect": 1,
+                "altaminoNameStyle": 1,
+                "altaminoNameStyleMode": 1,
+                "altaminoProfileEffectMode": 1,
+                "titles": 1,
+            },
+        )
+        or {}
+    )
     local_style = _style(local.get("altaminoNameStyle"))
     local_effect = _shown_effect(local.get("altaminoProfileEffect"), items)
     title_style = await member_title_style(db, ndc_id, local.get("titles"))
-    eligible = lambda style: style if style and (plus_active(user) or is_preset(style["colors"])) else None
-    style_mode = "none" if local.get("altaminoNameStyleMode") == "none" else ("custom" if local_style else "inherit")
-    effect_mode = "none" if local.get("altaminoProfileEffectMode") == "none" else ("custom" if local_effect else "inherit")
-    out.update({"nameStyleMode": style_mode, "profileEffectMode": effect_mode, "nameStyle": local_style, "profileEffect": local_effect, "global": global_choice,
-                "titleNameStyle": title_style,
-                "nameStyleInherited": style_mode == "inherit", "profileEffectInherited": effect_mode == "inherit",
-                "effectiveNameStyle": None if style_mode == "none" else (eligible(local_style) or title_style or eligible(global_choice["nameStyle"])),
-                "effectiveProfileEffect": None if effect_mode == "none" else (local_effect or global_choice["profileEffect"])})
+    eligible = lambda style: (
+        style if style and (plus_active(user) or is_preset(style["colors"])) else None
+    )
+    style_mode = (
+        "none"
+        if local.get("altaminoNameStyleMode") == "none"
+        else ("custom" if local_style else "inherit")
+    )
+    effect_mode = (
+        "none"
+        if local.get("altaminoProfileEffectMode") == "none"
+        else ("custom" if local_effect else "inherit")
+    )
+    out.update(
+        {
+            "nameStyleMode": style_mode,
+            "profileEffectMode": effect_mode,
+            "nameStyle": local_style,
+            "profileEffect": local_effect,
+            "global": global_choice,
+            "titleNameStyle": title_style,
+            "nameStyleInherited": style_mode == "inherit",
+            "profileEffectInherited": effect_mode == "inherit",
+            "effectiveNameStyle": None
+            if style_mode == "none"
+            else (
+                eligible(local_style)
+                or title_style
+                or eligible(global_choice["nameStyle"])
+            ),
+            "effectiveProfileEffect": None
+            if effect_mode == "none"
+            else (local_effect or global_choice["profileEffect"]),
+        }
+    )
     return out
 
 
@@ -145,12 +263,26 @@ async def save_personal(db, uid, data, ndc_id=0):
     apply_all = data.pop("applyToAll", False)
     if type(apply_all) is not bool or (apply_all and ndc_id):
         raise ValueError("scope")
-    user = await db.get(table="Users").find_one({"id": uid}, {"isPaidSubscriber": 1, "aminoPlus": 1, "adminPlus": 1, "status": 1, "communityList": 1})
+    user = await db.get(table="Users").find_one(
+        {"id": uid},
+        {
+            "isPaidSubscriber": 1,
+            "aminoPlus": 1,
+            "adminPlus": 1,
+            "status": 1,
+            "communityList": 1,
+        },
+    )
     if not user or user.get("status", 0) in INACTIVE_STATUS:
         raise PermissionError("account")
     if ndc_id and not await is_member(db, ndc_id, uid):
         raise LookupError("member")
-    if not isinstance(data, dict) or set(data) - {"nameStyle", "profileEffect", "nameStyleMode", "profileEffectMode"}:
+    if not isinstance(data, dict) or set(data) - {
+        "nameStyle",
+        "profileEffect",
+        "nameStyleMode",
+        "profileEffectMode",
+    }:
         raise ValueError("fields")
     if ndc_id < 0:
         raise ValueError("scope")
@@ -185,7 +317,9 @@ async def save_personal(db, uid, data, ndc_id=0):
                 raise ValueError("nameStyle")
             chosen = colors(value.get("colors"))
             if not is_preset(chosen) and not plus_active(user):
-                raise PermissionError("plus")  # ready-made colors are free; a custom color needs Amino+
+                raise PermissionError(
+                    "plus"
+                )  # ready-made colors are free; a custom color needs Amino+
             changes["altaminoNameStyle"] = {"colors": chosen}
     if "profileEffect" in data:
         value = data["profileEffect"]
@@ -193,10 +327,17 @@ async def save_personal(db, uid, data, ndc_id=0):
             unset["altaminoProfileEffect"] = ""
         else:
             effect_id = value.get("effectId") if isinstance(value, dict) else None
-            if not isinstance(value, dict) or set(value) - {"effectId"} or (
-                    effect_id not in EFFECTS and not profile_effects.valid_id(effect_id)):
+            if (
+                not isinstance(value, dict)
+                or set(value) - {"effectId"}
+                or (
+                    effect_id not in EFFECTS and not profile_effects.valid_id(effect_id)
+                )
+            ):
                 raise ValueError("profileEffect")
-            if effect_id not in EFFECTS and not await profile_effects.owns(db, uid, effect_id):
+            if effect_id not in EFFECTS and not await profile_effects.owns(
+                db, uid, effect_id
+            ):
                 raise PermissionError("effect")  # store effects must be bought first
             changes["altaminoProfileEffect"] = {"effectId": effect_id}
     if not changes and not unset:
@@ -207,16 +348,22 @@ async def save_personal(db, uid, data, ndc_id=0):
     if unset:
         update["$unset"] = unset
     table = db.get(f"x{ndc_id}", "Users") if ndc_id else db.get(table="Users")
-    saved = await table.update_one({"id": uid, "status": {"$nin": list(INACTIVE_STATUS)}}, update)
+    saved = await table.update_one(
+        {"id": uid, "status": {"$nin": list(INACTIVE_STATUS)}}, update
+    )
     if not saved.matched_count:
         raise LookupError("member" if ndc_id else "account")
     if apply_all:
-        for cid in sorted({c for c in user.get("communityList", []) if type(c) is int and c > 0}):
+        for cid in sorted(
+            {c for c in user.get("communityList", []) if type(c) is int and c > 0}
+        ):
             await db.get(f"x{cid}", "Users").update_one(
-                {"id": uid, "status": {"$nin": list(INACTIVE_STATUS)}}, update)
+                {"id": uid, "status": {"$nin": list(INACTIVE_STATUS)}}, update
+            )
 
 
 # ---------------------------------------------------------------- name color carried by a title (leaders set it)
+
 
 def title_text(value):
     if not isinstance(value, str) or not 1 <= len(value) <= 64:
@@ -225,12 +372,19 @@ def title_text(value):
 
 
 def title_names(titles):
-    return [t.get("title") for t in (titles or []) if isinstance(t, dict) and isinstance(t.get("title"), str)]
+    return [
+        t.get("title")
+        for t in (titles or [])
+        if isinstance(t, dict) and isinstance(t.get("title"), str)
+    ]
 
 
 async def title_styles(db, ndc_id, names=None):
     query = {"title": {"$in": list(names)}} if names is not None else {}
-    return {r["title"]: {"colors": list(r["colors"])} async for r in db.get(f"x{ndc_id}", "TitleNameStyles").find(query)}
+    return {
+        r["title"]: {"colors": list(r["colors"])}
+        async for r in db.get(f"x{ndc_id}", "TitleNameStyles").find(query)
+    }
 
 
 async def member_title_style(db, ndc_id, titles):
@@ -256,12 +410,21 @@ async def set_title_style(db, ndc_id, actor, title, value):
         if not isinstance(value, dict) or set(value) - {"colors"}:
             raise ValueError("nameStyle")
         saved = colors(value.get("colors"))
-        await table.update_one({"title": title}, {"$set": {"colors": saved, "modifiedBy": actor, "modifiedAt": now},
-                                                  "$setOnInsert": {"title": title, "createdAt": now}}, upsert=True)
-    await db.get(f"x{ndc_id}", "NameColorAudit").insert_one({"title": title, "actorUid": actor, "colors": saved, "createdAt": now})
+        await table.update_one(
+            {"title": title},
+            {
+                "$set": {"colors": saved, "modifiedBy": actor, "modifiedAt": now},
+                "$setOnInsert": {"title": title, "createdAt": now},
+            },
+            upsert=True,
+        )
+    await db.get(f"x{ndc_id}", "NameColorAudit").insert_one(
+        {"title": title, "actorUid": actor, "colors": saved, "createdAt": now}
+    )
 
 
 # ---------------------------------------------------------------- projection
+
 
 async def project_profiles(db, profiles, ndc_id=None, *, projection=None):
     """Adds altaminoNameStyle / altaminoProfileEffect to public profile DTOs (in place)."""
@@ -269,27 +432,72 @@ async def project_profiles(db, profiles, ndc_id=None, *, projection=None):
     if not uids:
         return
     if projection is None:
-        users = {u["id"]: u async for u in db.get(table="Users").find({"id": {"$in": uids}}, {
-            "id": 1, "isPaidSubscriber": 1, "aminoPlus": 1, "adminPlus": 1, "altaminoNameStyle": 1, "altaminoProfileEffect": 1})}
+        users = {
+            u["id"]: u
+            async for u in db.get(table="Users").find(
+                {"id": {"$in": uids}},
+                {
+                    "id": 1,
+                    "isPaidSubscriber": 1,
+                    "aminoPlus": 1,
+                    "adminPlus": 1,
+                    "altaminoNameStyle": 1,
+                    "altaminoProfileEffect": 1,
+                },
+            )
+        }
     else:
-        users = {uid: projection.global_users[uid] for uid in uids if uid in projection.global_users}
+        users = {
+            uid: projection.global_users[uid]
+            for uid in uids
+            if uid in projection.global_users
+        }
     local, styles = {}, {}
     if ndc_id:
         if projection is None:
-            local = {u["id"]: u async for u in db.get(f"x{ndc_id}", "Users").find(
-                {"id": {"$in": uids}, "$or": [{"titles.0": {"$exists": True}}, {"altaminoProfileEffect": {"$exists": True}},
-                                             {"altaminoNote": {"$exists": True}}, {"altaminoNameStyle": {"$exists": True}}, {"altaminoNameStyleMode": {"$exists": True}},
-                                             {"altaminoProfileEffectMode": {"$exists": True}}]},
-                {"id": 1, "titles": 1, "altaminoNameStyle": 1, "altaminoProfileEffect": 1, "altaminoNameStyleMode": 1, "altaminoProfileEffectMode": 1, "altaminoNote": 1})}
+            local = {
+                u["id"]: u
+                async for u in db.get(f"x{ndc_id}", "Users").find(
+                    {
+                        "id": {"$in": uids},
+                        "$or": [
+                            {"titles.0": {"$exists": True}},
+                            {"altaminoProfileEffect": {"$exists": True}},
+                            {"altaminoNote": {"$exists": True}},
+                            {"altaminoNameStyle": {"$exists": True}},
+                            {"altaminoNameStyleMode": {"$exists": True}},
+                            {"altaminoProfileEffectMode": {"$exists": True}},
+                        ],
+                    },
+                    {
+                        "id": 1,
+                        "titles": 1,
+                        "altaminoNameStyle": 1,
+                        "altaminoProfileEffect": 1,
+                        "altaminoNameStyleMode": 1,
+                        "altaminoProfileEffectMode": 1,
+                        "altaminoNote": 1,
+                    },
+                )
+            }
         else:
             local = projection.cosmetic_rows(ndc_id)
         names = {n for row in local.values() for n in title_names(row.get("titles"))}
         styles = await title_styles(db, ndc_id, names) if names else {}
-    chosen_effects = [_effect_id(row.get("altaminoProfileEffect")) for row in list(users.values()) + list(local.values())]
-    items = await profile_effects.by_ids(db, [e for e in chosen_effects if e and e not in EFFECTS])
+    chosen_effects = [
+        _effect_id(row.get("altaminoProfileEffect"))
+        for row in list(users.values()) + list(local.values())
+    ]
+    items = await profile_effects.by_ids(
+        db, [e for e in chosen_effects if e and e not in EFFECTS]
+    )
     for profile in profiles:
         uid = profile.get("uid")
-        ext = profile.get("extensions") if isinstance(profile.get("extensions"), dict) else {}
+        ext = (
+            profile.get("extensions")
+            if isinstance(profile.get("extensions"), dict)
+            else {}
+        )
         ext = dict(ext)
         ext.pop("altaminoNameStyle", None)
         ext.pop("altaminoProfileEffect", None)
@@ -306,13 +514,17 @@ async def project_profiles(db, profiles, ndc_id=None, *, projection=None):
         if local_style and (plus or is_preset(local_style["colors"])):
             style = dict(local_style, source="community")
         own = _style(user.get("altaminoNameStyle"))
-        if not style and own and (plus or is_preset(own["colors"])):   # a custom color shows while Amino+ lasts
+        if (
+            not style and own and (plus or is_preset(own["colors"]))
+        ):  # a custom color shows while Amino+ lasts
             style = dict(own, source="plus" if plus else "preset")
         if here.get("altaminoNameStyleMode") == "none":
             style = None
         if style:
             ext["altaminoNameStyle"] = style
-        effect = _shown_effect(here.get("altaminoProfileEffect"), items) or _shown_effect(user.get("altaminoProfileEffect"), items)
+        effect = _shown_effect(
+            here.get("altaminoProfileEffect"), items
+        ) or _shown_effect(user.get("altaminoProfileEffect"), items)
         if here.get("altaminoProfileEffectMode") == "none":
             effect = None
         if effect:
@@ -340,12 +552,16 @@ async def own_titles(db, ndc_id, uid, value):
         color = item.get("color")
         if isinstance(color, int) and not isinstance(color, bool):
             color = "#%06X" % (color & 0xFFFFFF)
-        if color is not None and not (isinstance(color, str) and TITLE_COLOR.fullmatch(color)):
+        if color is not None and not (
+            isinstance(color, str) and TITLE_COLOR.fullmatch(color)
+        ):
             raise ValueError("color")
         cleaned.append({"title": title_text(item.get("title")), "color": color})
     if await is_manager(db, ndc_id, uid):
         return cleaned
-    local = await db.get(f"x{ndc_id}", "Users").find_one({"id": uid}, {"titles": 1}) or {}
+    local = (
+        await db.get(f"x{ndc_id}", "Users").find_one({"id": uid}, {"titles": 1}) or {}
+    )
     if sorted(title_names(local.get("titles"))) != sorted(t["title"] for t in cleaned):
         raise PermissionError("titles")
     return cleaned
@@ -354,7 +570,13 @@ async def own_titles(db, ndc_id, uid, value):
 # ---------------------------------------------------------------- profile note (community profiles)
 
 NOTE_BORDERS = ("gold", "none")
-NOTE_HOURS = (1, 6, 24, 72, 168)   # how long a note stays; absent / null / 0 = until removed
+NOTE_HOURS = (
+    1,
+    6,
+    24,
+    72,
+    168,
+)  # how long a note stays; absent / null / 0 = until removed
 
 
 def note_value(value):
@@ -363,7 +585,7 @@ def note_value(value):
     text = value.get("text")
     if not isinstance(text, str):
         raise ValueError("text")
-    text = " ".join(text.split())          # one line
+    text = " ".join(text.split())  # one line
     if not 1 <= len(text) <= 60:
         raise ValueError("text")
     border = value.get("border", "gold")
@@ -378,7 +600,9 @@ def note_value(value):
 def _utc(value):
     if not isinstance(value, datetime):
         return None
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)   # Mongo hands back naive UTC
+    return (
+        value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    )  # Mongo hands back naive UTC
 
 
 def public_note(value, now=None):
@@ -405,11 +629,16 @@ async def set_note(db, ndc_id, uid, value):
     now = now_utc()
     stored = {"text": note["text"], "border": note["border"], "at": now}
     if note["hours"]:
-        stored.update(hours=note["hours"], expiresAt=now + timedelta(hours=note["hours"]))
+        stored.update(
+            hours=note["hours"], expiresAt=now + timedelta(hours=note["hours"])
+        )
     await table.update_one({"id": uid}, {"$set": {"altaminoNote": stored}})
     return public_note(stored, now)
 
 
 async def get_note(db, ndc_id, uid):
-    local = await db.get(f"x{ndc_id}", "Users").find_one({"id": uid}, {"altaminoNote": 1}) or {}
+    local = (
+        await db.get(f"x{ndc_id}", "Users").find_one({"id": uid}, {"altaminoNote": 1})
+        or {}
+    )
     return public_note(local.get("altaminoNote"))

@@ -279,7 +279,9 @@ async def upload(request: Request, ndcId: int = 0, target: str = ""):
     )
     await asyncio.to_thread(
         s3.Bucket(Config.S3_BUCKET_NAME).put_object,
-        Key=filename, Body=body, ContentType=content_type
+        Key=filename,
+        Body=body,
+        ContentType=content_type,
     )
     return Base.Answer(
         {"mediaValue": Config.MEDIA_BASE_URL + filename}, timestamp() - t1

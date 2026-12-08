@@ -271,6 +271,7 @@ async def duplicate_avatars(request: Request):
     response.headers["Cache-Control"] = "private, no-store"
     return response
 
+
 # Targeted account review based on existing first-party registration records.
 # Client supplied IDs are not hardware attestation; shared devices are possible.
 # Do not expose raw identifiers, push tokens, network addresses or emails.
@@ -279,15 +280,26 @@ MAX_DEVICE_ROWS = 100
 MAX_SHARED_ACCOUNTS = 20
 MAX_CANDIDATES = 50
 
+
 async def installation_matches(devices, uid):
     from helpers.processors.device import DeviceProcessor
-    own = await devices.find({"uid": uid, "deviceId": {"$type": "string"}},
-                             {"_id": 0, "deviceId": 1}).limit(MAX_DEVICE_ROWS+1).to_list(MAX_DEVICE_ROWS+1)
+
+    own = (
+        await devices.find(
+            {"uid": uid, "deviceId": {"$type": "string"}}, {"_id": 0, "deviceId": 1}
+        )
+        .limit(MAX_DEVICE_ROWS + 1)
+        .to_list(MAX_DEVICE_ROWS + 1)
+    )
     ids = set()
     for row in own:
         value = row.get("deviceId")
         try:
-            if isinstance(value, str) and 16 <= len(value) <= 256 and DeviceProcessor.Validate(value):
+            if (
+                isinstance(value, str)
+                and 16 <= len(value) <= 256
+                and DeviceProcessor.Validate(value)
+            ):
                 ids.add(value)
         except (ValueError, TypeError, IndexError):
             continue
@@ -295,17 +307,23 @@ async def installation_matches(devices, uid):
     matches = defaultdict(int)
     omitted = 0
     for value in sorted(ids)[:MAX_INSTALLATIONS]:
-        rows = await devices.find({"deviceId": value, "uid": {"$type": "string"}},
-                                 {"_id": 0, "uid": 1}).limit(MAX_DEVICE_ROWS+1).to_list(MAX_DEVICE_ROWS+1)
+        rows = (
+            await devices.find(
+                {"deviceId": value, "uid": {"$type": "string"}}, {"_id": 0, "uid": 1}
+            )
+            .limit(MAX_DEVICE_ROWS + 1)
+            .to_list(MAX_DEVICE_ROWS + 1)
+        )
         accounts = {r["uid"] for r in rows if r.get("uid")}
         if len(rows) > MAX_DEVICE_ROWS or len(accounts) > MAX_SHARED_ACCOUNTS:
             omitted += 1
             continue
         for other in accounts - {uid}:
             matches[other] += 1
-    return matches, min(len(ids),MAX_INSTALLATIONS), partial or bool(omitted), omitted
+    return matches, min(len(ids), MAX_INSTALLATIONS), partial or bool(omitted), omitted
 
-@router.get('/g/s/altteam/abuse/account-links')
+
+@router.get("/g/s/altteam/abuse/account-links")
 async def account_links(request: Request, target: str = ""):
     start = time()
     db = await Database().init()
@@ -314,27 +332,55 @@ async def account_links(request: Request, target: str = ""):
         if error is not None:
             return error
         users = db.get(table="Users")
-        if not await users.find_one({"id":actor,"status":0,"banned":{"$ne":True}}, {"_id":1}):
-            return Errors.NotEnoughRights(time()-start,lang=request.state.lang)
+        if not await users.find_one(
+            {"id": actor, "status": 0, "banned": {"$ne": True}}, {"_id": 1}
+        ):
+            return Errors.NotEnoughRights(time() - start, lang=request.state.lang)
         target = target.strip().removeprefix("@")
         if not 1 <= len(target) <= 128:
-            return Errors.InvalidRequest(time()-start,lang=request.state.lang)
-        projection = {"_id":0,"id":1,"aminoId":1,"nickname":1,"icon":1,"status":1,"createdTime":1}
-        subject = await users.find_one({"$or":[{"id":target},{"aminoId":target}]},projection)
-        if subject is None and target.lower()!=target:
-            subject = await users.find_one({"aminoId":target.lower()},projection)
+            return Errors.InvalidRequest(time() - start, lang=request.state.lang)
+        projection = {
+            "_id": 0,
+            "id": 1,
+            "aminoId": 1,
+            "nickname": 1,
+            "icon": 1,
+            "status": 1,
+            "createdTime": 1,
+        }
+        subject = await users.find_one(
+            {"$or": [{"id": target}, {"aminoId": target}]}, projection
+        )
+        if subject is None and target.lower() != target:
+            subject = await users.find_one({"aminoId": target.lower()}, projection)
         if subject is None:
-            await _audit(db,actor,"account_link_review_not_found")
-            return Base.Answer({"found":False,"candidates":[]},spent_time=time()-start)
+            await _audit(db, actor, "account_link_review_not_found")
+            return Base.Answer(
+                {"found": False, "candidates": []}, spent_time=time() - start
+            )
         uid = subject["id"]
-        matches, checked, partial, omitted = await installation_matches(db.get(table="Devices"),uid)
-        ranked = sorted(matches, key=lambda u:(-matches[u],u))
-        partial = partial or len(ranked)>MAX_CANDIDATES
+        matches, checked, partial, omitted = await installation_matches(
+            db.get(table="Devices"), uid
+        )
+        ranked = sorted(matches, key=lambda u: (-matches[u], u))
+        partial = partial or len(ranked) > MAX_CANDIDATES
         ids = ranked[:MAX_CANDIDATES]
-        rows = {r["id"]:r async for r in users.find({"id":{"$in":ids}},projection)} if ids else {}
+        rows = (
+            {r["id"]: r async for r in users.find({"id": {"$in": ids}}, projection)}
+            if ids
+            else {}
+        )
+
         def public(row):
-            return {"uid":row["id"],"aminoId":row.get("aminoId"),"nickname":row.get("nickname"),
-                    "icon":row.get("icon"),"status":row.get("status",0),"createdTime":row.get("createdTime")}
+            return {
+                "uid": row["id"],
+                "aminoId": row.get("aminoId"),
+                "nickname": row.get("nickname"),
+                "icon": row.get("icon"),
+                "status": row.get("status", 0),
+                "createdTime": row.get("createdTime"),
+            }
+
         candidates = []
         avatar = object_key(subject.get("icon"))
         for other in ids:
@@ -342,16 +388,48 @@ async def account_links(request: Request, target: str = ""):
             if not row:
                 continue
             same_avatar = bool(avatar and avatar == object_key(row.get("icon")))
-            candidates.append({**public(row),"sharedInstallationCount":matches[other],
-                               "sameAvatar":same_avatar,
-                               "evidence":"shared_registered_identifier",
-                               "priority":"corroborated" if same_avatar or matches[other]>1 else "review"})
-        candidates.sort(key=lambda c:(c["priority"]!="corroborated",-c["sharedInstallationCount"],c["uid"]))
-        await _audit(db,actor,"account_link_review",target=uid,candidateCount=len(candidates),partial=partial)
-        response = Base.Answer(jsonable_encoder({"found":True,"subject":public(subject),"candidates":candidates,
-            "installationsChecked":checked,"partial":partial,"omittedSharedIdentifiers":omitted,
-            "automaticActions":False,"scope":"existing_device_registrations_only"}),spent_time=time()-start)
-        response.headers["Cache-Control"]="private, no-store"
+            candidates.append(
+                {
+                    **public(row),
+                    "sharedInstallationCount": matches[other],
+                    "sameAvatar": same_avatar,
+                    "evidence": "shared_registered_identifier",
+                    "priority": "corroborated"
+                    if same_avatar or matches[other] > 1
+                    else "review",
+                }
+            )
+        candidates.sort(
+            key=lambda c: (
+                c["priority"] != "corroborated",
+                -c["sharedInstallationCount"],
+                c["uid"],
+            )
+        )
+        await _audit(
+            db,
+            actor,
+            "account_link_review",
+            target=uid,
+            candidateCount=len(candidates),
+            partial=partial,
+        )
+        response = Base.Answer(
+            jsonable_encoder(
+                {
+                    "found": True,
+                    "subject": public(subject),
+                    "candidates": candidates,
+                    "installationsChecked": checked,
+                    "partial": partial,
+                    "omittedSharedIdentifiers": omitted,
+                    "automaticActions": False,
+                    "scope": "existing_device_registrations_only",
+                }
+            ),
+            spent_time=time() - start,
+        )
+        response.headers["Cache-Control"] = "private, no-store"
         return response
     finally:
         db.close()

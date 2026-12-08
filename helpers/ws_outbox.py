@@ -38,7 +38,9 @@ def is_durable(message, kind):
 async def enqueue(database, message, targets, kind=0):
     now = datetime.now(timezone.utc)
     seq = {"$add": [{"$ifNull": ["$sequence", 0]}, 1]}
-    targets = list(dict.fromkeys(uid for uid in targets if isinstance(uid, str) and uid))
+    targets = list(
+        dict.fromkeys(uid for uid in targets if isinstance(uid, str) and uid)
+    )
     if not targets:
         return
     event = {"seq": seq, "createdAt": {"$literal": now}}
@@ -47,10 +49,13 @@ async def enqueue(database, message, targets, kind=0):
         ref = uuid4().hex
         # Persist the shared payload before any recipient can reference it.
         # The extra retention margin exceeds the recipient reference lifetime.
-        await database["WsSharedEvents"].insert_one({
-            "_id": ref, "command": command,
-            "expiresAt": now + RETENTION + timedelta(hours=1),
-        })
+        await database["WsSharedEvents"].insert_one(
+            {
+                "_id": ref,
+                "command": command,
+                "expiresAt": now + RETENTION + timedelta(hours=1),
+            }
+        )
         event["eventRef"] = {"$literal": ref}
     else:
         event["command"] = {"$literal": command}
@@ -58,30 +63,34 @@ async def enqueue(database, message, targets, kind=0):
     for uid in dict.fromkeys(targets):
         if not isinstance(uid, str) or not uid:
             continue
-        pending.append(UpdateOne(
-            {"_id": uid},
-            [
-                {
-                    "$set": {
-                        "epoch": {"$ifNull": ["$epoch", {"$literal": str(uuid4())}]},
-                        "sequence": seq,
-                        "events": {
-                            "$slice": [
-                                {
-                                    "$concatArrays": [
-                                        {"$ifNull": ["$events", []]},
-                                        [event],
-                                    ]
-                                },
-                                -MAX_EVENTS,
-                            ]
-                        },
-                        "expiresAt": {"$literal": now + RETENTION},
+        pending.append(
+            UpdateOne(
+                {"_id": uid},
+                [
+                    {
+                        "$set": {
+                            "epoch": {
+                                "$ifNull": ["$epoch", {"$literal": str(uuid4())}]
+                            },
+                            "sequence": seq,
+                            "events": {
+                                "$slice": [
+                                    {
+                                        "$concatArrays": [
+                                            {"$ifNull": ["$events", []]},
+                                            [event],
+                                        ]
+                                    },
+                                    -MAX_EVENTS,
+                                ]
+                            },
+                            "expiresAt": {"$literal": now + RETENTION},
+                        }
                     }
-                }
-            ],
-            upsert=True,
-        ))
+                ],
+                upsert=True,
+            )
+        )
         if len(pending) >= 128:
             await database["WsOutbox"].bulk_write(pending, ordered=False)
             pending = []
@@ -120,8 +129,12 @@ async def load_after(database, uid, cursor, epoch=None):
     events = row.get("events", [])
     refs = list(dict.fromkeys(e["eventRef"] for e in events if "eventRef" in e))
     if refs:
-        payloads = {p["_id"]: p["command"] async for p in
-                    database["WsSharedEvents"].find({"_id": {"$in": refs}}, {"command": 1})}
+        payloads = {
+            p["_id"]: p["command"]
+            async for p in database["WsSharedEvents"].find(
+                {"_id": {"$in": refs}}, {"command": 1}
+            )
+        }
         for e in events:
             if "eventRef" in e:
                 if e["eventRef"] not in payloads:

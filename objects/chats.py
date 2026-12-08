@@ -124,7 +124,8 @@ class Chat:
                         xndc_users,
                         ndcId=ndcId,
                         history_table=history_table,
-                        _reply_depth=1, frame_cache=frame_cache,
+                        _reply_depth=1,
+                        frame_cache=frame_cache,
                     )
             finally:
                 if con is not None:
@@ -199,6 +200,7 @@ class Chat:
                 xndc_data["iconFrame"] = await svc.frame_icon(frame_id)
         else:
             from copy import deepcopy
+
             frame_key = (ndcId, data["authorId"], frame_id)
             if frame_key not in frame_cache:
                 async with await StoreService.create(data["authorId"], ndcId) as svc:

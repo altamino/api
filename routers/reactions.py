@@ -244,7 +244,9 @@ async def _handle(
         if request.method in ("POST", "PUT", "DELETE") and result_key.get("messageId"):
             from helpers.reaction_updates import invalidate_message
 
-            await invalidate_message(ndcId, result_key["threadId"], result_key["messageId"])
+            await invalidate_message(
+                ndcId, result_key["threadId"], result_key["messageId"]
+            )
         return Base.Answer(
             {
                 **result_key,
@@ -302,8 +304,15 @@ async def delete_message_reaction(
 @reactions.get("/g/s/chat/thread/{chatId}/message/{messageId}/reaction-users")
 @turtlelimiter(limit=5, period=TurtleTime.minute, tag="reaction-users")
 @validauth_required
-async def reaction_users(request: Request, chatId: str, messageId: str, ndcId: int = 0,
-                         key: str | None = None, start: int = 0, size: int = 30):
+async def reaction_users(
+    request: Request,
+    chatId: str,
+    messageId: str,
+    ndcId: int = 0,
+    key: str | None = None,
+    start: int = 0,
+    size: int = 30,
+):
     """Minimal public profiles only; access is identical to reading the target message."""
     t1 = timestamp()
     db = await Database().init()
@@ -312,35 +321,64 @@ async def reaction_users(request: Request, chatId: str, messageId: str, ndcId: i
         target = await _message_target(db, ndcId, chatId, messageId, uid)
         if target is None:
             return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
-        if start < 0 or start > 10000 or size < 1 or size > 50 or (key is not None and len(key) > 208):
+        if (
+            start < 0
+            or start > 10000
+            or size < 1
+            or size > 50
+            or (key is not None and len(key) > 208)
+        ):
             return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
         query = {"target": target}
         if key:
             query["key"] = key
         # Group legacy duplicates before pagination, never expose session/account documents.
-        pipeline = [{"$match": query}, {"$group": {"_id": "$uid", "keys": {"$addToSet": "$key"}}},
-                    {"$sort": {"_id": 1}}, {"$skip": start}, {"$limit": size + 1}]
-        rows = [row async for row in db.get(f"x{ndcId}", "Reactions").aggregate(pipeline)]
+        pipeline = [
+            {"$match": query},
+            {"$group": {"_id": "$uid", "keys": {"$addToSet": "$key"}}},
+            {"$sort": {"_id": 1}},
+            {"$skip": start},
+            {"$limit": size + 1},
+        ]
+        rows = [
+            row async for row in db.get(f"x{ndcId}", "Reactions").aggregate(pipeline)
+        ]
         fields = {"id": 1, "nickname": 1, "icon": 1, "status": 1}
         ids = [row["_id"] for row in rows[:size]]
         local = {}
         if ids:
-            async for profile in db.get(f"x{ndcId}", "Users").find({"id": {"$in": ids}}, fields):
+            async for profile in db.get(f"x{ndcId}", "Users").find(
+                {"id": {"$in": ids}}, fields
+            ):
                 local.setdefault(profile["id"], profile)
         missing = [uid for uid in ids if uid not in local]
         global_profiles = {}
         if missing:
-            async for profile in db.get(table="Users").find({"id": {"$in": missing}}, fields):
+            async for profile in db.get(table="Users").find(
+                {"id": {"$in": missing}}, fields
+            ):
                 global_profiles.setdefault(profile["id"], profile)
         profiles = []
         for row in rows[:size]:
             profile = local.get(row["_id"]) or global_profiles.get(row["_id"])
             if not profile or profile.get("status", 0) != 0:
                 continue
-            profiles.append({"uid": row["_id"], "nickname": profile.get("nickname") or "User",
-                             "icon": profile.get("icon"), "reactionKeys": sorted(row["keys"])})
-        return Base.Answer({"userProfileList": profiles, "hasMore": len(rows) > size,
-                            "nextStart": start + min(size, len(rows))}, spent_time=timestamp() - t1)
+            profiles.append(
+                {
+                    "uid": row["_id"],
+                    "nickname": profile.get("nickname") or "User",
+                    "icon": profile.get("icon"),
+                    "reactionKeys": sorted(row["keys"]),
+                }
+            )
+        return Base.Answer(
+            {
+                "userProfileList": profiles,
+                "hasMore": len(rows) > size,
+                "nextStart": start + min(size, len(rows)),
+            },
+            spent_time=timestamp() - t1,
+        )
     finally:
         db.close()
 
@@ -378,7 +416,9 @@ async def delete_blog_reaction(
 @reactions.get("/g/s/chat/thread/{chatId}/reaction-summary")
 @turtlelimiter(limit=120, period=TurtleTime.minute, tag="reaction-batch")
 @validauth_required
-async def reaction_batch(request: Request, chatId: str, messageIds: str = "", ndcId: int = 0):
+async def reaction_batch(
+    request: Request, chatId: str, messageIds: str = "", ndcId: int = 0
+):
     """Up to 100 visible-message summaries with the same fresh access checks as GET /reaction.
 
     Missing, withdrawn and unreadable targets all map to an empty summary. No
@@ -386,8 +426,13 @@ async def reaction_batch(request: Request, chatId: str, messageIds: str = "", nd
     """
     t1 = timestamp()
     ids = list(dict.fromkeys(messageIds.split(",")))
-    if (len(messageIds) > 20000 or not 1 <= len(ids) <= 100
-            or any(not mid or len(mid) > 160 or any(ord(ch) < 32 for ch in mid) for mid in ids)):
+    if (
+        len(messageIds) > 20000
+        or not 1 <= len(ids) <= 100
+        or any(
+            not mid or len(mid) > 160 or any(ord(ch) < 32 for ch in mid) for mid in ids
+        )
+    ):
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     db = await Database().init()
     try:
@@ -396,20 +441,35 @@ async def reaction_batch(request: Request, chatId: str, messageIds: str = "", nd
         if await _message_chat(db, ndcId, chatId, uid) is not None:
             rows = db.get(f"x{ndcId}", f"_Chat:{chatId}").find(
                 {"messageId": {"$in": ids}},
-                {"messageId": 1, "messageType": 1, "isHidden": 1, "status": 1})
+                {"messageId": 1, "messageType": 1, "isHidden": 1, "status": 1},
+            )
             allowed = []
             seen = set()
             async for row in rows:
                 mid = row.get("messageId")
                 if mid in seen:
                     continue
-                seen.add(mid)  # Match legacy find_one behavior for duplicate message IDs.
-                if (row.get("messageType", 0) < 100 and not row.get("isHidden")
-                        and row.get("status", 0) == 0):
+                seen.add(
+                    mid
+                )  # Match legacy find_one behavior for duplicate message IDs.
+                if (
+                    row.get("messageType", 0) < 100
+                    and not row.get("isHidden")
+                    and row.get("status", 0) == 0
+                ):
                     allowed.append(mid)
             if allowed:
-                summaries.update(await message_summaries(db, ndcId, chatId, allowed, uid))
-        return Base.Answer({"threadId": chatId, "reactionSummary": summaries,
-            "reactionBatchVersion": 1, "maxReactionsPerUser": MAX_PER_USER}, spent_time=timestamp()-t1)
+                summaries.update(
+                    await message_summaries(db, ndcId, chatId, allowed, uid)
+                )
+        return Base.Answer(
+            {
+                "threadId": chatId,
+                "reactionSummary": summaries,
+                "reactionBatchVersion": 1,
+                "maxReactionsPerUser": MAX_PER_USER,
+            },
+            spent_time=timestamp() - t1,
+        )
     finally:
         db.close()

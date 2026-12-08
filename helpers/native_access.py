@@ -101,63 +101,90 @@ class NativeAccess:
             + 2 * int(viewer in (row.get("following") or []))
         )
         visible = await self.visible(uid, ndc)
-        return dict(profile, followingStatus=bits, membershipStatus=bits,
-                    onlineStatus=1 if visible else 2)
+        return dict(
+            profile,
+            followingStatus=bits,
+            membershipStatus=bits,
+            onlineStatus=1 if visible else 2,
+        )
 
     async def visible(self, uid, ndc):
         """Saved invisibility is a privacy choice, separate from transport liveness."""
         local = await self.account(uid, ndc)
-        global_row = await (await self.collection(0, "Users")).find_one(
-            {"id": uid}, {"onlineStatus": 1}) or {}
-        return all(row.get("onlineStatus", 1) not in (2, 3)
-                   for row in (global_row, local))
+        global_row = (
+            await (await self.collection(0, "Users")).find_one(
+                {"id": uid}, {"onlineStatus": 1}
+            )
+            or {}
+        )
+        return all(
+            row.get("onlineStatus", 1) not in (2, 3) for row in (global_row, local)
+        )
 
     async def visible_targets(self, targets, ndc):
         """Fresh batched membership and privacy checks, never cached across snapshots."""
-        if (not isinstance(ndc, int) or isinstance(ndc, bool)
-                or not 0 <= ndc <= 2147483647):
+        if (
+            not isinstance(ndc, int)
+            or isinstance(ndc, bool)
+            or not 0 <= ndc <= 2147483647
+        ):
             raise NativeError("Invalid community.", 101)
-        targets=list(dict.fromkeys(targets))
+        targets = list(dict.fromkeys(targets))
         if not targets:
             return set()
-        global_users=await self.global_collection("Users")
-        local_users=await self.collection(ndc,"Users")
-        zero_users=local_users if ndc==0 else await self.collection(0,"Users")
-        blocked=(5,9,10)
-        invisible=(2,3)
-        async def load(users,ids):
-            rows={}
-            duplicates=set()
-            async for row in users.find({"id":{"$in":ids}},
-                                        {"_id":0,"id":1,"status":1,"onlineStatus":1}):
-                uid=row.get("id")
+        global_users = await self.global_collection("Users")
+        local_users = await self.collection(ndc, "Users")
+        zero_users = local_users if ndc == 0 else await self.collection(0, "Users")
+        blocked = (5, 9, 10)
+        invisible = (2, 3)
+
+        async def load(users, ids):
+            rows = {}
+            duplicates = set()
+            async for row in users.find(
+                {"id": {"$in": ids}},
+                {"_id": 0, "id": 1, "status": 1, "onlineStatus": 1},
+            ):
+                uid = row.get("id")
                 if uid in rows:
                     duplicates.add(uid)
                 else:
-                    rows[uid]=row
+                    rows[uid] = row
             for uid in duplicates:
-                rows[uid]={"status":9,"onlineStatus":2}
+                rows[uid] = {"status": 9, "onlineStatus": 2}
             return rows
-        result=set()
-        for offset in range(0,len(targets),128):
-            ids=targets[offset:offset+128]
-            if ndc==0:
-                g,l=await asyncio.gather(load(global_users,ids),load(local_users,ids))
-                z=l
+
+        result = set()
+        for offset in range(0, len(targets), 128):
+            ids = targets[offset : offset + 128]
+            if ndc == 0:
+                g, l = await asyncio.gather(
+                    load(global_users, ids), load(local_users, ids)
+                )
+                z = l
             else:
-                g,l,z=await asyncio.gather(load(global_users,ids),load(local_users,ids),load(zero_users,ids))
+                g, l, z = await asyncio.gather(
+                    load(global_users, ids),
+                    load(local_users, ids),
+                    load(zero_users, ids),
+                )
             for uid in ids:
-                gr,lr,zr=g.get(uid),l.get(uid),z.get(uid,{})
-                if (gr and lr and gr.get("status",0) not in blocked
-                        and lr.get("status",0) not in blocked
-                        and lr.get("onlineStatus",1) not in invisible
-                        and zr.get("onlineStatus",1) not in invisible):
+                gr, lr, zr = g.get(uid), l.get(uid), z.get(uid, {})
+                if (
+                    gr
+                    and lr
+                    and gr.get("status", 0) not in blocked
+                    and lr.get("status", 0) not in blocked
+                    and lr.get("onlineStatus", 1) not in invisible
+                    and zr.get("onlineStatus", 1) not in invisible
+                ):
                     result.add(uid)
         return result
 
     async def foreground(self, uid, ndc):
         """A transport heartbeat is not proof that this community is foreground."""
         from helpers.database.redis import get as get_redis
+
         redis = get_redis()
         async for key in redis.scan_iter(match=f"x{ndc}:presence:{uid}:*", count=2048):
             if await redis.get(key) in ("1", b"1"):

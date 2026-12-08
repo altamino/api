@@ -117,6 +117,7 @@ async def _items(
     db, ndcId: int, query: dict, start: int, size: int, uid, category: str | None = None
 ) -> list:
     from helpers.blog_page import project_blog_page
+
     order = [("createdTime", DESCENDING)]
     if category:
         order.insert(0, (f"catalogPositions.{category}", ASCENDING))
@@ -413,6 +414,7 @@ async def _user_root(db, ndcId: int, uid: str | None):
 
 async def _pinned(db, ndcId: int, owner: str, start: int, size: int, viewer) -> list:
     from helpers.blog_page import project_blog_page
+
     rows = (await profile_item_rows(db, ndcId, owner))[start : start + size]
     return await project_blog_page(db, ndcId, viewer, rows)
 

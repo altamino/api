@@ -341,21 +341,70 @@ async def _compute_community_heat(table, tz_offset_days: int = 0) -> float:
     # activity window, thresholds and treatment of missing/invalid seconds.
     pipeline = [
         {"$match": {"status": {"$nin": VALID_STATUSES_EXCLUDE}}},
-        {"$project": {"_activeTimeArr": {"$objectToArray": {
-            "$cond": [{"$eq": [{"$type": "$activeTime"}, "object"]},
-                      "$activeTime", {}]
-        }}}},
-        {"$project": {"_recentActiveSeconds": {"$sum": {"$map": {
-            "input": {"$filter": {"input": "$_activeTimeArr", "as": "entry",
-                                  "cond": {"$in": ["$$entry.k", recent_days]}}},
-            "as": "entry",
-            "in": {"$max": [0, {"$convert": {"input": "$$entry.v", "to": "double",
-                                            "onError": 0, "onNull": 0}}]}
-        }}}}},
-        {"$group": {"_id": None, "totalValid": {"$sum": 1},
-                    "activeCount": {"$sum": {"$cond": [
-                        {"$gte": ["$_recentActiveSeconds", ACTIVE_TIME_THRESHOLD_SECONDS]},
-                        1, 0]}}}},
+        {
+            "$project": {
+                "_activeTimeArr": {
+                    "$objectToArray": {
+                        "$cond": [
+                            {"$eq": [{"$type": "$activeTime"}, "object"]},
+                            "$activeTime",
+                            {},
+                        ]
+                    }
+                }
+            }
+        },
+        {
+            "$project": {
+                "_recentActiveSeconds": {
+                    "$sum": {
+                        "$map": {
+                            "input": {
+                                "$filter": {
+                                    "input": "$_activeTimeArr",
+                                    "as": "entry",
+                                    "cond": {"$in": ["$$entry.k", recent_days]},
+                                }
+                            },
+                            "as": "entry",
+                            "in": {
+                                "$max": [
+                                    0,
+                                    {
+                                        "$convert": {
+                                            "input": "$$entry.v",
+                                            "to": "double",
+                                            "onError": 0,
+                                            "onNull": 0,
+                                        }
+                                    },
+                                ]
+                            },
+                        }
+                    }
+                }
+            }
+        },
+        {
+            "$group": {
+                "_id": None,
+                "totalValid": {"$sum": 1},
+                "activeCount": {
+                    "$sum": {
+                        "$cond": [
+                            {
+                                "$gte": [
+                                    "$_recentActiveSeconds",
+                                    ACTIVE_TIME_THRESHOLD_SECONDS,
+                                ]
+                            },
+                            1,
+                            0,
+                        ]
+                    }
+                },
+            }
+        },
     ]
     result = await table.aggregate(pipeline).to_list(length=1)
     if not result:
@@ -381,14 +430,17 @@ async def _card_community_heat(table, ndc_id):
     import asyncio
     import math
     from helpers.database.redis import get
+
     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     key = f"community:heat:card:v1:{day}:{ndc_id}"
+
     def decode(value):
         try:
             value = float(value)
             return value if math.isfinite(value) and 0 <= value <= 1 else None
         except (TypeError, ValueError):
             return None
+
     try:
         redis = get()
         cached = decode(await redis.get(key))

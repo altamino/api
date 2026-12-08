@@ -116,9 +116,12 @@ class Blog:
                     author_data["iconFrame"] = await svc.frame_icon(frame_id)
             else:
                 from copy import deepcopy
+
                 key = (ndcId, data["authorId"], frame_id)
                 if key not in frame_cache:
-                    async with await StoreService.create(data["authorId"], ndcId) as svc:
+                    async with await StoreService.create(
+                        data["authorId"], ndcId
+                    ) as svc:
                         frame_cache[key] = await svc.frame_icon(frame_id)
                 author_data["iconFrame"] = deepcopy(frame_cache[key])
 

@@ -47,7 +47,13 @@ async def get_notifications(
     g_table = db.get(table="Users")
 
     notification_list = []
-    author_ids = list({doc["authorUid"] for doc in docs if isinstance(doc.get("authorUid"), str) and doc["authorUid"]})
+    author_ids = list(
+        {
+            doc["authorUid"]
+            for doc in docs
+            if isinstance(doc.get("authorUid"), str) and doc["authorUid"]
+        }
+    )
     scoped_rows, global_rows = {}, {}
     if author_ids:
         async for row in author_table.find({"id": {"$in": author_ids}}):

@@ -4,14 +4,38 @@ No cross-request positive caches: bans, revoked entitlements and privacy are rea
 again on the next request. Raw rows never become public response fields.
 """
 
-GLOBAL_FIELDS = {field: 1 for field in (
-    "id", "status", "onlineStatus", "isPaidSubscriber", "aminoPlus", "adminPlus",
-    "profileBadgeSelection", "lastAwardedProfileBadgeId", "altaminoNameStyle",
-    "altaminoProfileEffect")}
-LOCAL_FIELDS = {field: 1 for field in (
-    "id", "status", "onlineStatus", "profileBadgeSelection", "lastAwardedProfileBadgeId",
-    "titles", "altaminoNameStyle", "altaminoProfileEffect", "altaminoNameStyleMode",
-    "altaminoProfileEffectMode", "altaminoNote")}
+GLOBAL_FIELDS = {
+    field: 1
+    for field in (
+        "id",
+        "status",
+        "onlineStatus",
+        "isPaidSubscriber",
+        "aminoPlus",
+        "adminPlus",
+        "profileBadgeSelection",
+        "lastAwardedProfileBadgeId",
+        "altaminoNameStyle",
+        "altaminoProfileEffect",
+    )
+}
+LOCAL_FIELDS = {
+    field: 1
+    for field in (
+        "id",
+        "status",
+        "onlineStatus",
+        "profileBadgeSelection",
+        "lastAwardedProfileBadgeId",
+        "titles",
+        "altaminoNameStyle",
+        "altaminoProfileEffect",
+        "altaminoNameStyleMode",
+        "altaminoProfileEffectMode",
+        "altaminoNote",
+    )
+}
+
 
 class ProfileProjection:
     def __init__(self, db, payload, ndc_id=0):
@@ -20,6 +44,7 @@ class ProfileProjection:
         self.badge_nodes = []
         self.global_users = {}
         self.local_rows = {}
+
         def walk(value, badges_allowed=True):
             if isinstance(value, dict):
                 if isinstance(value.get("uid"), str) and "nickname" in value:
@@ -31,11 +56,15 @@ class ProfileProjection:
                         self.badge_nodes.append(value)
                 for key, child in value.items():
                     if isinstance(child, (dict, list)):
-                        walk(child, badges_allowed and key not in ("extensions", "badgeState"))
+                        walk(
+                            child,
+                            badges_allowed and key not in ("extensions", "badgeState"),
+                        )
             elif isinstance(value, list):
                 for child in value:
                     if isinstance(child, (dict, list)):
                         walk(child, badges_allowed)
+
         walk(payload)
         self.ids = list({node["uid"] for node, _ in self.nodes})
         self.scopes = {0, ndc_id} | {scope for _, scope in self.nodes}
@@ -44,24 +73,42 @@ class ProfileProjection:
         if not self.ids:
             return self
         query = {"id": {"$in": self.ids}}
-        self.global_users = {row["id"]: row async for row in
-            self.db.get(table="Users").find(query, GLOBAL_FIELDS)}
+        self.global_users = {
+            row["id"]: row
+            async for row in self.db.get(table="Users").find(query, GLOBAL_FIELDS)
+        }
         for scope in self.scopes:
-            self.local_rows[scope] = [row async for row in
-                self.db.get(f"x{scope}", "Users").find(query, LOCAL_FIELDS)]
+            self.local_rows[scope] = [
+                row
+                async for row in self.db.get(f"x{scope}", "Users").find(
+                    query, LOCAL_FIELDS
+                )
+            ]
         return self
 
     def local(self, scope, predicate=None):
         # Filter before indexing by id, preserving legacy duplicate-row behavior.
-        return {row["id"]: row for row in self.local_rows.get(scope, [])
-                if predicate is None or predicate(row)}
+        return {
+            row["id"]: row
+            for row in self.local_rows.get(scope, [])
+            if predicate is None or predicate(row)
+        }
 
     def cosmetic_rows(self, scope):
         def eligible(row):
             titles = row.get("titles")
             has_title = (isinstance(titles, list) and bool(titles)) or (
-                isinstance(titles, dict) and "0" in titles)
-            return has_title or any(key in row for key in (
-                "altaminoProfileEffect", "altaminoNote", "altaminoNameStyle",
-                "altaminoNameStyleMode", "altaminoProfileEffectMode"))
+                isinstance(titles, dict) and "0" in titles
+            )
+            return has_title or any(
+                key in row
+                for key in (
+                    "altaminoProfileEffect",
+                    "altaminoNote",
+                    "altaminoNameStyle",
+                    "altaminoNameStyleMode",
+                    "altaminoProfileEffectMode",
+                )
+            )
+
         return self.local(scope, eligible)
