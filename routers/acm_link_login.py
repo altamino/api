@@ -52,6 +52,10 @@ _TEXT = {
         "ACM connected",
         "Your account was connected to ACM AltAmino. If this wasn't you, log out of ACM and change your password.",
     ),
+    "fr": (
+        "ACM connecté",
+        "Votre compte a été connecté à ACM AltAmino. Si ce n'était pas vous, déconnectez-vous d'ACM et changez votre mot de passe.",
+    ),
 }
 
 

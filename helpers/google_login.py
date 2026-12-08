@@ -11,11 +11,10 @@ from asyncio import to_thread
 from secrets import token_urlsafe
 from uuid import uuid4
 
+from helpers import amino_ids
 from helpers.aquarium import Blake
 from helpers.config import Config
 from helpers.database.models import Community, Global, ModelFabric
-from helpers import amino_ids
-from helpers.generator import Generator
 
 WEB_CLIENT_IDS: set[str] = {
     "1006754587259-jl9v3mpob6teflllpjnlcbfjrnpdnljs.apps.googleusercontent.com"
@@ -119,6 +118,7 @@ LINKED_ELSEWHERE = {
     "pt": "Essa conta Google já está ligada a outra conta do AltAmino.",
     "es": "Esta cuenta de Google ya está vinculada a otra cuenta de AltAmino.",
     "ru": "Этот аккаунт Google уже привязан к другому аккаунту AltAmino.",
+    "fr": "Ce compte Google est déjà lié à un autre compte AltAmino.",
     "en": "This Google account is already linked to another AltAmino account.",
 }
 

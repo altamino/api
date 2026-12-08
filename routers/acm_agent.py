@@ -1,14 +1,16 @@
 """Recipient-approved agent transfer with recoverable ownership journal."""
 
-import asyncio, logging
-from datetime import datetime, UTC, timedelta
-from uuid import uuid4
+import asyncio
+import logging
 from time import time as timestamp
+from uuid import uuid4
+
 from fastapi import APIRouter, Request
 from pymongo.errors import DuplicateKeyError
+
+from helpers.community_access import now_iso
 from helpers.database.mongo import Database
 from helpers.database.redis import get as redis
-from helpers.community_access import now_iso
 from helpers.routers.cachable import CachableRoute
 from objects import Base, Errors
 from objects.types import UserRole
@@ -354,6 +356,7 @@ MESSAGES = {
     "es": "Solo los administradores de AltAmino pueden eliminar comunidades.",
     "ru": "Только администраторы AltAmino могут удалять сообщества.",
     "ar": "يمكن لمسؤولي AltAmino فقط حذف المجتمعات.",
+    "fr": "Seuls les administrateurs AltAmino peuvent supprimer des communautés.",
 }
 
 

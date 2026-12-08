@@ -8,8 +8,9 @@ CATEGORY_ROWS = (
         "Anime y manga",
         "Аниме и манга",
         "الأنمي والمانغا",
+        "Anime et manga",
     ),
-    (2, "Gaming", "Jogos", "Videojuegos", "Игры", "الألعاب"),
+    (2, "Gaming", "Jogos", "Videojuegos", "Игры", "الألعاب", "Jeux vidéo"),
     (
         3,
         "Art & design",
@@ -17,8 +18,9 @@ CATEGORY_ROWS = (
         "Arte y diseño",
         "Искусство и дизайн",
         "الفن والتصميم",
+        "Art et design",
     ),
-    (4, "Music", "Música", "Música", "Музыка", "الموسيقى"),
+    (4, "Music", "Música", "Música", "Музыка", "الموسيقى", "Musique"),
     (
         5,
         "Books & writing",
@@ -26,6 +28,7 @@ CATEGORY_ROWS = (
         "Libros y escritura",
         "Книги и творчество",
         "الكتب والكتابة",
+        "Livres et écriture",
     ),
     (
         6,
@@ -34,10 +37,27 @@ CATEGORY_ROWS = (
         "Películas y series",
         "Кино и сериалы",
         "الأفلام والمسلسلات",
+        "Films et séries",
     ),
-    (7, "Roleplay", "RPG e roleplay", "Rol", "Ролевые игры", "لعب الأدوار"),
-    (8, "Furry", "Furry", "Furry", "Фурри", "فوري"),
-    (9, "Technology", "Tecnologia", "Tecnología", "Технологии", "التكنولوجيا"),
+    (
+        7,
+        "Roleplay",
+        "RPG e roleplay",
+        "Rol",
+        "Ролевые игры",
+        "لعب الأدوار",
+        "Jeu de rôle",
+    ),
+    (8, "Furry", "Furry", "Furry", "Фурри", "فوري", "Furry"),
+    (
+        9,
+        "Technology",
+        "Tecnologia",
+        "Tecnología",
+        "Технологии",
+        "التكنولوجيا",
+        "Technologie",
+    ),
     (
         10,
         "Science & education",
@@ -45,6 +65,7 @@ CATEGORY_ROWS = (
         "Ciencia y educación",
         "Наука и образование",
         "العلوم والتعليم",
+        "Sciences et éducation",
     ),
     (
         11,
@@ -53,6 +74,7 @@ CATEGORY_ROWS = (
         "Estilo de vida y aficiones",
         "Образ жизни и хобби",
         "نمط الحياة والهوايات",
+        "Style de vie et loisirs",
     ),
     (
         12,
@@ -61,6 +83,7 @@ CATEGORY_ROWS = (
         "Deportes y fitness",
         "Спорт и фитнес",
         "الرياضة واللياقة",
+        "Sports et fitness",
     ),
     (
         13,
@@ -69,6 +92,7 @@ CATEGORY_ROWS = (
         "Moda y cosplay",
         "Мода и косплей",
         "الأزياء والكوسبلاي",
+        "Mode et cosplay",
     ),
     (
         14,
@@ -77,6 +101,7 @@ CATEGORY_ROWS = (
         "Amistades y social",
         "Друзья и общение",
         "الأصدقاء والتواصل",
+        "Amis et vie sociale",
     ),
     (
         15,
@@ -85,6 +110,7 @@ CATEGORY_ROWS = (
         "Animales y naturaleza",
         "Животные и природа",
         "الحيوانات والطبيعة",
+        "Animaux et nature",
     ),
     (
         16,
@@ -93,13 +119,14 @@ CATEGORY_ROWS = (
         "Otros intereses",
         "Другие интересы",
         "اهتمامات أخرى",
+        "Autres centres d'intérêt",
     ),
 )
 CATEGORY_IDS = frozenset(r[0] for r in CATEGORY_ROWS)
 
 
 def category_options(language):
-    index = {"en": 1, "pt": 2, "es": 3, "ru": 4, "ar": 5}.get(
+    index = {"en": 1, "pt": 2, "es": 3, "ru": 4, "ar": 5, "fr": 6}.get(
         str(language or "en").split("-")[0].lower(), 1
     )
     return [{"id": r[0], "name": r[index]} for r in CATEGORY_ROWS]

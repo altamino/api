@@ -38,13 +38,17 @@ def result_message(sides, nickname, lang, randbelow=secrets.randbelow):
     lang = str(lang).lower().split("-")[0].split("_")[0]
     if sides == 0:
         word = (
-            {"pt": ("cara", "coroa"), "es": ("cara", "cruz")}.get(
-                lang, ("heads", "tails")
-            )
+            {
+                "pt": ("cara", "coroa"),
+                "es": ("cara", "cruz"),
+                "fr": ("face", "pile"),
+            }.get(lang, ("heads", "tails"))
         )[value - 1]
-        verb = {"pt": "jogou uma moeda", "es": "lanzó una moneda"}.get(
-            lang, "flipped a coin"
-        )
+        verb = {
+            "pt": "jogou uma moeda",
+            "es": "lanzó una moneda",
+            "fr": "a lancé une pièce",
+        }.get(lang, "flipped a coin")
         return f"🪙 {name} {verb}: {word}"
-    verb = {"pt": "rolou um", "es": "tiró un"}.get(lang, "rolled a")
+    verb = {"pt": "rolou um", "es": "tiró un", "fr": "a lancé un"}.get(lang, "rolled a")
     return f"🎲 {name} {verb} d{sides}: {value}"

@@ -36,6 +36,7 @@ from helpers.functions import (
 )
 from helpers.live_activity import activity_users
 from helpers.native_access import NativeError
+from helpers.profile_read_fields import LIVE_FIELDS, OWN_FIELDS, PAGE_FIELDS
 from helpers.routers.cachable import CachableRoute
 from helpers.store import _iso, _restriction
 from helpers.tipping_limiter import check_and_increment_tipping_limit
@@ -298,7 +299,7 @@ async def joined_communities(
             return Errors.AccountNotExist(timestamp() - t1, lang=request.state.lang)
 
         table = db.get("x0", "Users")
-        row2 = await table.find_one({"id": uid})
+        row2 = await table.find_one({"id": uid}, OWN_FIELDS)
         if row2 is None:
             return Errors.AccountNotExist(timestamp() - t1, lang=request.state.lang)
 
@@ -1044,21 +1045,33 @@ async def get_community_profiles(
         items = []
         total = await table.count_documents(query)
 
-        page_rows = [item async for item in table.find(query).skip(start).limit(size).sort(sort_order)]
+        page_rows = [
+            item
+            async for item in table.find(query, PAGE_FIELDS)
+            .skip(start)
+            .limit(size)
+            .sort(sort_order)
+        ]
         global_rows = {}
         page_ids = list(dict.fromkeys(item["id"] for item in page_rows))
         if page_ids:
             async for row in g_table.find(
                 {"id": {"$in": page_ids}},
-                {"id": 1, "tagList": 1, "isPaidSubscriber": 1,
-                 "isTeamMember": 1, "isVerified": 1, "status": 1,
-                 "extensions.__disabledLevel__": 1},
+                {
+                    "id": 1,
+                    "tagList": 1,
+                    "isPaidSubscriber": 1,
+                    "isTeamMember": 1,
+                    "isVerified": 1,
+                    "status": 1,
+                    "extensions.__disabledLevel__": 1,
+                },
             ):
                 global_rows.setdefault(row["id"], row)
         from helpers.live_profile_frames import attach_frames
+
         await attach_frames(db, ndcId, page_rows)
         for item in page_rows:
-
             uid = item["id"]
             global_row = global_rows.get(uid)
             if global_row:
@@ -1157,7 +1170,15 @@ async def _quick_profiles(db, ndcId, uid, targets, online_only=False):
     users = []
     for target in _unique_quick_targets(targets)[:50]:
         if online_only:
-            if not await get_redis().exists(f"x{ndcId}:online:{target}"):
+            redis = get_redis()
+            if ndcId:
+                online = bool(await redis.exists(f"x{ndcId}:online:{target}"))
+            else:
+                online = False
+                async for _ in redis.scan_iter(match=f"x*:online:{target}", count=512):
+                    online = True
+                    break
+            if not online:
                 continue
         p = await profile(db, ndcId, target, uid)
         if p:
@@ -1365,15 +1386,26 @@ async def _get_profiles_for_live_layer(ndcId: int, uids: list[str]) -> list[dict
         table = db.get(f"x{ndcId}", "Users")
         g_table = db.get(table="Users")
         cursor = table.find(
-            {"id": {"$in": uids}, "onlineStatus": {"$ne": OnlineStatus.OFFLINE}}
+            {"id": {"$in": uids}, "onlineStatus": {"$ne": OnlineStatus.OFFLINE}},
+            LIVE_FIELDS,
         )
         rows_by_id = {row["id"]: row async for row in cursor}
         from helpers.live_profile_frames import attach_frames
+
         await attach_frames(db, ndcId, list(rows_by_id.values()))
         global_rows = {}
-        async for user in g_table.find({"id": {"$in": list(rows_by_id)}}, {
-                "id": 1, "tagList": 1, "isPaidSubscriber": 1, "isTeamMember": 1,
-                "isVerified": 1, "status": 1, "extensions.__disabledLevel__": 1}):
+        async for user in g_table.find(
+            {"id": {"$in": list(rows_by_id)}},
+            {
+                "id": 1,
+                "tagList": 1,
+                "isPaidSubscriber": 1,
+                "isTeamMember": 1,
+                "isVerified": 1,
+                "status": 1,
+                "extensions.__disabledLevel__": 1,
+            },
+        ):
             global_rows.setdefault(user["id"], user)
         result = []
         for u in uids:
@@ -2887,42 +2919,65 @@ async def tipping(request: Request, ndcId: int = 0):
         db.close()
         return Errors.DataNotExist(spent_time=timestamp() - t1, lang=request.state.lang)
 
-    # Update blog tipInfo leaderboard
-    tip_info = _object.get("tipInfo", {})
-    tippers_list = tip_info.get("tippersList", [])
-
-    tipper_entry = next((t for t in tippers_list if t.get("uid") == trigger_uid), None)
-    if tipper_entry:
-        tipper_entry["totalTippedCoins"] = round(
-            tipper_entry.get("totalTippedCoins", 0.0) + coins, 2
-        )
-    else:
+    # Update blog tipInfo leaderboard. Atomic counters: concurrent tips must not
+    # overwrite each other. The document shape is unchanged.
+    inc = await blogs_table.update_one(
+        {"id": objectId, "tipInfo.tippersList.uid": trigger_uid},
+        {
+            "$inc": {
+                "tipInfo.tippedCoins": coins,
+                "tipInfo.tippersList.$.totalTippedCoins": coins,
+            }
+        },
+    )
+    if inc.matched_count == 0:
         ndc_users = db.get(f"x{ndcId}", "Users")
         ndc_sender = await ndc_users.find_one({"id": trigger_uid}) or sender
-        tipper_entry = {
-            "uid": trigger_uid,
-            "nickname": ndc_sender.get("nickname", ""),
-            "icon": ndc_sender.get("icon"),
-            "reputation": ndc_sender.get("reputation", 0),
-            "totalTippedCoins": round(coins, 2),
-        }
-        tippers_list.append(tipper_entry)
-
-    tippers_list.sort(key=lambda x: x.get("totalTippedCoins", 0.0), reverse=True)
-    new_tipped_coins = round(tip_info.get("tippedCoins", 0.0) + coins, 2)
-
+        await blogs_table.update_one(
+            {"id": objectId, "tipInfo.tippersList.uid": {"$ne": trigger_uid}},
+            {
+                "$inc": {"tipInfo.tippedCoins": coins},
+                "$push": {
+                    "tipInfo.tippersList": {
+                        "$each": [
+                            {
+                                "uid": trigger_uid,
+                                "nickname": ndc_sender.get("nickname", ""),
+                                "icon": ndc_sender.get("icon"),
+                                "reputation": ndc_sender.get("reputation", 0),
+                                "totalTippedCoins": coins,
+                            }
+                        ],
+                        "$sort": {"totalTippedCoins": -1},
+                    }
+                },
+            },
+        )
+    await blogs_table.update_one(
+        {"id": objectId},
+        {
+            "$set": {
+                "tipInfo.tippable": True,
+                "tipInfo.tipMinCoin": 1,
+                "tipInfo.tipMaxCoin": 500,
+            }
+        },
+    )
+    fresh = await blogs_table.find_one({"id": objectId}, {"tipInfo": 1})
+    tip_info = (fresh or {}).get("tipInfo", {})
+    tippers_list = sorted(
+        tip_info.get("tippersList", []),
+        key=lambda x: x.get("totalTippedCoins", 0.0),
+        reverse=True,
+    )
     updated_tip_info = {
         "tipMaxCoin": 500,
         "tippersCount": len(tippers_list),
         "tippable": True,
         "tipMinCoin": 1,
-        "tippedCoins": new_tipped_coins,
+        "tippedCoins": tip_info.get("tippedCoins", 0),
         "tippersList": tippers_list,
     }
-
-    await blogs_table.update_one(
-        {"id": objectId}, {"$set": {"tipInfo": updated_tip_info}}
-    )
     db.close()
 
     return Base.Answer({"tipInfo": updated_tip_info}, spent_time=timestamp() - t1)
@@ -4104,6 +4159,20 @@ _TEMPLATES = {
         ),
         ("Spam", "Please do not post spam or advertising in this community."),
     ],
+    "fr": [
+        (
+            "Avertissement",
+            "Bonjour ! N'oubliez pas de respecter les règles de la communauté. Merci !",
+        ),
+        (
+            "Contenu supprimé",
+            "Votre contenu a été supprimé car il ne respecte pas les règles de la communauté.",
+        ),
+        (
+            "Spam",
+            "Veuillez ne pas publier de spam ou de publicité dans cette communauté.",
+        ),
+    ],
 }
 
 
@@ -4503,6 +4572,7 @@ LISTING_ALERT = {
     "pt": "Comunidades do AltAmino aparecem no Discover automaticamente. A equipe pode tirar do Discover quem quebrar as diretrizes; se isso acontecer, envie um pedido de revisão aqui.",
     "es": "Las comunidades de AltAmino aparecen en Discover automáticamente. El equipo puede quitar las que incumplan las normas; si pasa, envía una solicitud de revisión aquí.",
     "en": "AltAmino communities show up in Discover automatically. The team can remove communities that break the guidelines; if that happens, send a review request here.",
+    "fr": "Les communautés AltAmino apparaissent automatiquement dans Discover. L'équipe peut retirer du Discover celles qui enfreignent les règles ; si cela arrive, envoyez une demande de réexamen ici.",
 }
 
 

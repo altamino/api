@@ -16,10 +16,16 @@ class TurtleTime:
     day = 86400
 
 
+# Turnstile tokens are valid for 300s, so an issued captcha has to stay solvable
+# at least that long. Anything shorter and a slow visitor solves the captcha just
+# to be told the inspector is no longer known.
+CAPTCHA_TTL = TurtleTime.minute * 5
+
+
 def turtlelimiter(
     limit: int = 3,
     period: int = TurtleTime.second,
-    cooldown: int = TurtleTime.minute * 2,
+    cooldown: int = CAPTCHA_TTL,
     tag: str = "default",
 ):
     def decorator(func):
@@ -49,11 +55,21 @@ def turtlelimiter(
                 uid = UUID(uid).hex
 
             # for multi rate limiting
-            inspector = Aether.encode(
+            # hex, not base64: this value is sent as Turnstile's cdata, which
+            # only accepts alphanumerics, "_" and "-" (base64 adds "=")
+            inspector = Aether.encode_hex(
                 dumps({"case": tag, "user": uid}, ensure_ascii=False)
-            ).decode()
+            )
             turtle = await CacheProcessor.Get(inspector, prefix="turtlelimiter:")
-            if turtle is None:
+            try:
+                count = int(turtle)
+            except (TypeError, ValueError):
+                # either there is no counter yet, or the key holds a value written
+                # by another flow (e.g. the "X"/"OK" e-mail markers). Incrementing
+                # a non-numeric value would blow up, so start the window over.
+                count = None
+
+            if count is None:
                 await CacheProcessor.Make(
                     inspector,
                     prefix="turtlelimiter:",
@@ -63,16 +79,21 @@ def turtlelimiter(
                 return await func(*args, **kwargs)
 
             # if user has not exceeded the limit, increment the turtle counter
-            if int(turtle) <= limit:
+            if count <= limit:
                 await CacheProcessor.Update(
                     inspector, prefix="turtlelimiter:", increment=True
                 )
                 return await func(*args, **kwargs)
 
             # if user has exceeded the limit - well, solve the captcha
-            # also cooldown is resetted ([NOTE]: maybe will be removed, we need to test it)
-            await CacheProcessor.Update(
-                inspector, prefix="turtlelimiter:", expiring_after=cooldown
+            # the counter has to outlive the captcha: SET (not EXPIRE), because the
+            # key may have expired between GET and here, and EXPIRE on a missing key
+            # is a silent no-op that would hand out a dead inspector
+            await CacheProcessor.Make(
+                inspector,
+                prefix="turtlelimiter:",
+                value=count,
+                expiring_after=cooldown,
             )
 
             # [warn]: bypass for testing

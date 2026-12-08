@@ -1,50 +1,92 @@
 """Server-configured Discover, using native community and chat cards."""
 
-import re
-from uuid import UUID, uuid5
 from datetime import datetime, timedelta, timezone
-from helpers.config import Config
+from uuid import UUID, uuid5
+
+from helpers import discover_spotlight as spotlight
+from helpers.chat_explore import public_room
 from helpers.community_discovery import (
-    select,
     request_content_segment,
     resolve_segment,
-    normalize_segment,
+    select,
 )
-from helpers.community_ranking import public_filter, RANKS, META
+from helpers.community_ranking import META, RANKS, public_filter
+from helpers.config import Config
 from helpers.functions import calculate_page_tokens, parse_page_token
-from helpers.chat_explore import eligible, public_room, preview_profiles
 from helpers.global_chat_recommendations import _candidates, _eligible_rows
 from helpers.native_access import NativeAccess, NativeError
-from helpers import discover_spotlight as spotlight
 from objects import Communities
 from objects.chats import Chat
 
 TABLE = "DiscoverModuleSettings"
 NS = UUID("cf275bdc-2115-49e0-bda3-46a24cf919e7")
 NAMES = {
-    "spotlight": (
-        "Destaques do AltAmino",
-        "AltAmino Spotlight",
-        "Destacados de AltAmino",
-    ),
-    "manual_post": (
-        "Publicacoes da equipe",
-        "Team publications",
-        "Publicaciones del equipo",
-    ),
-    "trending": ("Bombando agora", "Trending now", "En tendencia"),
-    "general": ("Para voce", "For you", "Para ti"),
-    "emerging": ("Em ascensao", "Rising communities", "En ascenso"),
-    "hidden": ("Joias escondidas", "Hidden gems", "Joyas ocultas"),
-    "new": ("Novas comunidades", "New communities", "Nuevas comunidades"),
-    "manual_community": (
-        "Comunidades da semana",
-        "Communities of the week",
-        "Comunidades de la semana",
-    ),
-    "live": ("Ao vivo agora", "Live now", "En vivo ahora"),
-    "published": ("Chats publicos", "Public chats", "Chats publicos"),
-    "manual_chat": ("Chats em destaque", "Featured chats", "Chats destacados"),
+    "spotlight": {
+        "pt": "Destaques do AltAmino",
+        "en": "AltAmino Spotlight",
+        "es": "Destacados de AltAmino",
+        "fr": "À la une sur AltAmino",
+    },
+    "manual_post": {
+        "pt": "Publicações da equipe",
+        "en": "Team publications",
+        "es": "Publicaciones del equipo",
+        "fr": "Publications de l’équipe",
+    },
+    "trending": {
+        "pt": "Bombando agora",
+        "en": "Trending now",
+        "es": "En tendencia",
+        "fr": "Tendances du moment",
+    },
+    "general": {
+        "pt": "Para você",
+        "en": "For you",
+        "es": "Para ti",
+        "fr": "Pour vous",
+    },
+    "emerging": {
+        "pt": "Em ascensão",
+        "en": "Rising communities",
+        "es": "En ascenso",
+        "fr": "Communautés en plein essor",
+    },
+    "hidden": {
+        "pt": "Joias escondidas",
+        "en": "Hidden gems",
+        "es": "Joyas ocultas",
+        "fr": "Pépites cachées",
+    },
+    "new": {
+        "pt": "Novas comunidades",
+        "en": "New communities",
+        "es": "Nuevas comunidades",
+        "fr": "Nouvelles communautés",
+    },
+    "manual_community": {
+        "pt": "Comunidades da semana",
+        "en": "Communities of the week",
+        "es": "Comunidades de la semana",
+        "fr": "Communautés de la semaine",
+    },
+    "live": {
+        "pt": "Ao vivo agora",
+        "en": "Live now",
+        "es": "En vivo ahora",
+        "fr": "En direct",
+    },
+    "published": {
+        "pt": "Chats públicos",
+        "en": "Public chats",
+        "es": "Chats públicos",
+        "fr": "Chats publics",
+    },
+    "manual_chat": {
+        "pt": "Chats em destaque",
+        "en": "Featured chats",
+        "es": "Chats destacados",
+        "fr": "Chats à la une",
+    },
 }
 COMM_MODES = ("trending", "general", "emerging", "hidden", "new", "manual_community")
 CHAT_MODES = ("live", "published", "manual_chat")
@@ -71,18 +113,7 @@ def key_title(key, lang):
     names = NAMES.get(key)
     if not names:
         return key
-    title = names[0 if lang == "pt" else 2 if lang == "es" else 1]
-    if lang == "pt":
-        title = (
-            title.replace("voce", "voc\u00ea")
-            .replace("ascensao", "ascens\u00e3o")
-            .replace("Joias", "Joias")
-            .replace("publicos", "p\u00fablicos")
-            .replace("Publicacoes", "Publica\u00e7\u00f5es")
-        )
-    if lang == "es":
-        title = title.replace("publicos", "p\u00fablicos")
-    return title
+    return names.get(lang) or names["en"]
 
 
 def defaults(lang):
@@ -312,6 +343,52 @@ async def eligible_room(db, viewer, lang, ndc, tid):
     return room, comm
 
 
+async def eligible_rooms(db, viewer, lang, pointers):
+    # One fresh source snapshot per feed operation, bounded by its existing
+    # pointer list. Never retain membership, visibility, rooms or DTOs between
+    # requests. Keep the final public-room predicate identical to eligible_room.
+    targets = {}
+    for ndc, tid in pointers:
+        if (
+            isinstance(ndc, int)
+            and not isinstance(ndc, bool)
+            and ndc > 0
+            and isinstance(tid, str)
+        ):
+            targets.setdefault(ndc, set()).add(tid)
+    if not targets:
+        return {}
+    comms = {
+        r["id"]: r
+        async for r in db.get(table="Communities").find(
+            public_filter(lang) | {"id": {"$in": list(targets)}}
+        )
+    }
+    found = {}
+    for ndc, tids in targets.items():
+        if ndc not in comms:
+            continue
+        seen = set()
+        async for room in db.get("x" + str(ndc), "Chats").find(
+            {
+                "id": {"$in": list(tids)},
+                "chatType": 2,
+                "status": {"$nin": [5, 9, 10]},
+                "fansOnly": {"$ne": True},
+                "bannedUids": {"$ne": viewer},
+            }
+        ):
+            tid = room.get("id")
+            if tid in seen:
+                # An ambiguous duplicate must never relax access restrictions.
+                found.pop((ndc, tid), None)
+                continue
+            seen.add(tid)
+            if public_room(room, viewer):
+                found[(ndc, tid)] = (room, comms[ndc])
+    return found
+
+
 async def chat_page(db, viewer, lang, s, start, size, pageToken):
     start = max(0, min(10000, parse_page_token(pageToken, start)))
     size = max(1, min(30, size))
@@ -336,7 +413,7 @@ async def chat_page(db, viewer, lang, s, start, size, pageToken):
         if k[0] in comms or (mode == "live" and k[0] == 0)
     }
     active, _ = await _eligible_rows(db, viewer, candidates)
-    live = {(n, r["id"]): (r, u) for n, r, u, l in active if l}
+    live = {(n, r["id"]): (r, u) for n, r, u, is_live in active if is_live}
     if mode == "live":
         pointers = list(live)
     elif mode == "manual_chat":
@@ -356,6 +433,7 @@ async def chat_page(db, viewer, lang, s, start, size, pageToken):
             if isinstance(r.get("threadId"), str)
         ]
         pointers.sort(key=lambda k: (k not in live, -len(live.get(k, ({}, []))[1])))
+    eligible = await eligible_rooms(db, viewer, live_lang, pointers)
     selected = []
     for ndc, tid in dict.fromkeys(pointers):
         if mode == "live" and ndc == 0:
@@ -375,7 +453,7 @@ async def chat_page(db, viewer, lang, s, start, size, pageToken):
                 continue
             comm = None
         else:
-            found = await eligible_room(db, viewer, live_lang, ndc, tid)
+            found = eligible.get((ndc, tid))
             if not found:
                 continue
             room, comm = found

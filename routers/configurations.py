@@ -239,6 +239,7 @@ PICKS_TITLES = {
     "ru": "Выбор команды",
     "ar": "اختيارات الفريق",
     "zh-Hans": "团队精选",
+    "fr": "Sélections de l'équipe",
 }
 
 

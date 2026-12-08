@@ -1,8 +1,6 @@
 """Authenticated private photo/video view-once messages for the original AltAmino APK."""
 
-import asyncio
 import base64
-from datetime import timedelta
 from time import time
 from uuid import uuid4
 
@@ -12,13 +10,13 @@ from pymongo.errors import DuplicateKeyError
 
 from helpers import view_once as private
 from helpers.adminWS import send_ws_message
-from helpers.constraint_decorator import not_banned
 from helpers.community_access import is_member
+from helpers.constraint_decorator import not_banned
 from helpers.database.mongo import Database
+from helpers.decorators.bbnonsfw import ModerationUnavailable, bbnonsfw_manual_check
 from helpers.decorators.strikecheck import strike_check
 from helpers.decorators.turtlelimit import TurtleTime, turtlelimiter
 from helpers.decorators.validauth import validauth_required
-from helpers.decorators.bbnonsfw import bbnonsfw_manual_check, ModerationUnavailable
 from helpers.fan_access import can_use_fans_chat
 from helpers.routers.cachable import CachableRoute
 from objects import Base, Chat, Errors
@@ -206,6 +204,7 @@ async def upload(request: Request, chatId: str, ndcId: int = 0):
             "es": "Vídeo de una sola visualización"
             if video
             else "Foto de una sola visualización",
+            "fr": "Vidéo à vue unique" if video else "Photo à vue unique",
         }.get(
             str(request.state.lang)[:2],
             "View-once video" if video else "View-once photo",

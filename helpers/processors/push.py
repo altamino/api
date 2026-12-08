@@ -164,17 +164,42 @@ class PushProcessor:
         return False
 
     @staticmethod
-    async def SendToUsers(uids: list, message: dict) -> int:
-        if ACCOUNT is None:
+    async def SendToUsers(uids: list, message: dict, ndcId: int = 0) -> int:
+        if ACCOUNT is None or not uids:
             return 0
 
         db = await Database().init()
-        devices = (
-            await db.get(table="Devices")
-            .find({"uid": {"$in": uids}, "systemPushEnabled": True}, {"deviceToken": 1})
-            .to_list(length=None)
-        )
-        db.close()
+        try:
+            # Honour the push master switch, both global and per-community
+            # (absent = enabled). Without this, a muted account kept getting pushes.
+            disabled = {
+                r["id"]
+                async for r in db.get(table="Users").find(
+                    {"id": {"$in": uids}, "pushSettings.pushEnabled": False},
+                    {"id": 1},
+                )
+            }
+            if ndcId:
+                disabled |= {
+                    r["id"]
+                    async for r in db.get(f"x{ndcId}", "Users").find(
+                        {"id": {"$in": uids}, "pushSettings.pushEnabled": False},
+                        {"id": 1},
+                    )
+                }
+            enabled_uids = [u for u in uids if u not in disabled]
+            if not enabled_uids:
+                return 0
+            devices = (
+                await db.get(table="Devices")
+                .find(
+                    {"uid": {"$in": enabled_uids}, "systemPushEnabled": True},
+                    {"deviceToken": 1},
+                )
+                .to_list(length=None)
+            )
+        finally:
+            db.close()
 
         accessToken = await PushProcessor.Token() if devices else None
         if accessToken is None:

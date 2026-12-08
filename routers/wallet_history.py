@@ -24,6 +24,7 @@ REASONS = {
             "en": "Coins sent as a tip",
             "pt": "Moedas enviadas como gorjeta",
             "es": "Monedas enviadas como propina",
+            "fr": "Pièces envoyées en pourboire",
         },
     ),
     "tip_received": (
@@ -32,6 +33,7 @@ REASONS = {
             "en": "Coins received as a tip",
             "pt": "Moedas recebidas de gorjeta",
             "es": "Monedas recibidas como propina",
+            "fr": "Pièces reçues en pourboire",
         },
     ),
     "daily_reward": (
@@ -40,6 +42,7 @@ REASONS = {
             "en": "Daily check-in reward",
             "pt": "Recompensa do check-in diário",
             "es": "Recompensa del check-in diario",
+            "fr": "Récompense de connexion quotidienne",
         },
     ),
     "lottery_reward": (
@@ -48,6 +51,7 @@ REASONS = {
             "en": "Lucky Draw reward",
             "pt": "Prêmio do sorteio diário",
             "es": "Premio del sorteo diario",
+            "fr": "Récompense du tirage au sort",
         },
     ),
     "checkin_repair": (
@@ -56,6 +60,7 @@ REASONS = {
             "en": "Check-in streak repair",
             "pt": "Reparo da sequência de check-in",
             "es": "Reparación de la racha de check-in",
+            "fr": "Réparation de la série de connexions",
         },
     ),
     "active_time_reward": (
@@ -64,11 +69,17 @@ REASONS = {
             "en": "Reward for time online",
             "pt": "Recompensa por tempo online",
             "es": "Recompensa por tiempo en línea",
+            "fr": "Récompense pour le temps passé en ligne",
         },
     ),
     "store_purchase": (
         7,
-        {"en": "Store purchase", "pt": "Compra na loja", "es": "Compra en la tienda"},
+        {
+            "en": "Store purchase",
+            "pt": "Compra na loja",
+            "es": "Compra en la tienda",
+            "fr": "Achat en boutique",
+        },
     ),
     "fan_subscription": (
         16,
@@ -76,6 +87,7 @@ REASONS = {
             "en": "Fan club subscription",
             "pt": "Assinatura de fã-clube",
             "es": "Suscripción al club de fans",
+            "fr": "Abonnement au fan club",
         },
     ),
     "fan_income": (
@@ -84,6 +96,7 @@ REASONS = {
             "en": "Fan club income",
             "pt": "Ganhos do fã-clube",
             "es": "Ingresos del club de fans",
+            "fr": "Revenus du fan club",
         },
     ),
     "amino_plus_subscription": (
@@ -92,6 +105,7 @@ REASONS = {
             "en": "Amino+ membership",
             "pt": "Assinatura Amino+",
             "es": "Membresía Amino+",
+            "fr": "Abonnement Amino+",
         },
     ),
 }
@@ -103,6 +117,7 @@ REASONS.update(
                 "pt": "Compra Google Play",
                 "en": "Google Play purchase",
                 "es": "Compra Google Play",
+                "fr": "Achat Google Play",
             },
         ),
         "google_play_refund": (
@@ -111,6 +126,7 @@ REASONS.update(
                 "pt": "Estorno Google Play",
                 "en": "Google Play refund",
                 "es": "Reembolso Google Play",
+                "fr": "Remboursement Google Play",
             },
         ),
         "google_play_chargeback": (
@@ -119,6 +135,7 @@ REASONS.update(
                 "pt": "Chargeback Google Play",
                 "en": "Google Play chargeback",
                 "es": "Contracargo Google Play",
+                "fr": "Rétrofacturation Google Play",
             },
         ),
         "staff_grant": (
@@ -127,6 +144,7 @@ REASONS.update(
                 "pt": "Crédito administrativo",
                 "en": "Staff credit",
                 "es": "Crédito administrativo",
+                "fr": "Crédit de l'équipe",
             },
         ),
         "staff_remove": (
@@ -135,6 +153,7 @@ REASONS.update(
                 "pt": "Ajuste administrativo",
                 "en": "Staff adjustment",
                 "es": "Ajuste administrativo",
+                "fr": "Ajustement de l'équipe",
             },
         ),
     }
@@ -156,22 +175,25 @@ def presentation(row, lang, void_reason=None):
     if reason in ("google_play_coins", "google_play_refund", "google_play_chargeback"):
         n = abs(amount)
         pack = int(n) if n.is_integer() else n
-        units = ({"pt": "moedas", "en": "coins", "es": "monedas"})[lang]
+        units = ({"pt": "moedas", "en": "coins", "es": "monedas", "fr": "pièces"})[lang]
         action = {
             "google_play_coins": {
                 "pt": "Compra confirmada",
                 "en": "Purchase confirmed",
                 "es": "Compra confirmada",
+                "fr": "Achat confirmé",
             },
             "google_play_refund": {
                 "pt": "Compra revertida",
                 "en": "Purchase reversed",
                 "es": "Compra revertida",
+                "fr": "Achat annulé",
             },
             "google_play_chargeback": {
                 "pt": "Pagamento contestado",
                 "en": "Payment disputed",
                 "es": "Pago disputado",
+                "fr": "Paiement contesté",
             },
         }[reason][lang]
         subtitle = f"{pack} {units} • {action}"
@@ -208,13 +230,20 @@ DEFAULT = (
         "en": "Coin transaction",
         "pt": "Movimentação de moedas",
         "es": "Movimiento de monedas",
+        "fr": "Transaction de pièces",
     },
 )
 
 
 def _lang(request: Request) -> str:
     lang = (getattr(request.state, "lang", "en") or "en").lower()
-    return "pt" if lang.startswith("pt") else "es" if lang.startswith("es") else "en"
+    if lang.startswith("pt"):
+        return "pt"
+    if lang.startswith("es"):
+        return "es"
+    if lang.startswith("fr"):
+        return "fr"
+    return "en"
 
 
 @wallet_history.get("/g/s/wallet/coin/history")
@@ -359,6 +388,7 @@ def _failed(request: Request, t1: float):
         "es": "No se pudo confirmar la compra con Google Play. Inténtalo de nuevo.",
         "ru": "Не удалось подтвердить покупку в Google Play. Попробуйте ещё раз.",
         "en": "Couldn't confirm the purchase with Google Play. Please try again.",
+        "fr": "Impossible de confirmer l'achat avec Google Play. Rien n'a été débité deux fois ; réessayez.",
     }
     return Errors.Custom(
         103,

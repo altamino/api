@@ -1,7 +1,7 @@
 """Profile effects sold in the store: animations (animated WebP/GIF) that play over a profile when it opens.
 
 The built-in particle effects (cosmetics.EFFECTS) are free and drawn by the app. Store effects are data:
-ProfileEffectItems (global) = {effectId, name: {pt, es, en}, url, previewUrl, price, status (0 on sale, 1 hidden),
+ProfileEffectItems (global) = {effectId, name: {pt, es, en, fr}, url, previewUrl, price, status (0 on sale, 1 hidden),
 order, createdTime}; bought ones live in UserProfileEffects = {uid, effectId, price, purchasedAt}.
 A bought effect stays owned even if it leaves the store later.
 """
@@ -152,7 +152,7 @@ async def ensure_indexes(db):
 # ---------------------------------------------------------------- staff (AltTeam store screen)
 
 ART_PREFIX = "store-resources/effects/"
-LANGS = ("pt", "es", "en")
+LANGS = ("pt", "es", "en", "fr")
 
 
 def art_url(value):

@@ -1,19 +1,21 @@
 """Native external content: bounded source management and imported read-only posts."""
 
-import asyncio, logging, re
-from datetime import datetime, UTC
+import asyncio
+import logging
 from hashlib import sha256
 from time import time as timestamp
-from uuid import uuid4, uuid5, NAMESPACE_URL
+from uuid import NAMESPACE_URL, uuid4, uuid5
+
 from fastapi import APIRouter, Request
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
+
+from helpers.acm_feed_fetch import FeedError, load, normalize
+from helpers.community_access import is_member, now_iso, page
 from helpers.database.mongo import Database
 from helpers.database.redis import get as redis
-from helpers.community_access import now_iso, page, is_member, module_config
 from helpers.functions import str2b85
 from helpers.routers.cachable import CachableRoute
-from helpers.acm_feed_fetch import load, normalize, FeedError
 from objects import Base, Errors
 
 router = APIRouter(route_class=CachableRoute)
@@ -154,6 +156,7 @@ def source_error(request):
         "en": "Could not read the feed. Check that the URL is public and valid.",
         "ru": "Не удалось прочитать ленту. Проверьте URL.",
         "ar": "تعذر قراءة الخلاصة. تحقق من صحة الرابط العام.",
+        "fr": "Impossible de lire le flux. Vérifiez que l'URL est publique et valide.",
     }
     return Base.Answer(
         api_status_code=103,

@@ -223,6 +223,7 @@ def _create_denied(request):
         "es": "Solo los administradores y moderadores globales de AltAmino pueden crear comunidades.",
         "ru": "Только администраторы AltAmino могут создавать сообщества.",
         "ar": "يمكن لمسؤولي AltAmino فقط إنشاء المجتمعات.",
+        "fr": "Seuls les administrateurs et modérateurs globaux AltAmino peuvent créer des communautés.",
     }
     lang = (request.state.lang or "en").split("-")[0].lower()
     return Base.Answer(

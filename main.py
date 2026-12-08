@@ -20,6 +20,7 @@ from helpers.community_purge import community_purge_loop
 from helpers.community_ranking import lifespan as renewals_lifespan
 from helpers.config import Config
 from helpers.decorators.bbnonsfw import ModerationUnavailable
+from helpers.i18n import i18n
 from objects import Base, Errors
 from routers.acm_agent import router as acm_agent
 from routers.acm_agent import transfer_loop
@@ -223,6 +224,7 @@ async def acm_lifespan(app):
         yield
         return
     logging.getLogger(__name__).info("worker %s: running background loops", os.getpid())
+    i18n.report()
     from helpers.community_registry import seed as seed_communities
     from helpers.database.mongo import Database
 
@@ -485,6 +487,7 @@ async def media_analysis_unavailable(request, error):
         "pt": "A análise da imagem está temporariamente indisponível. Tente novamente em instantes.",
         "es": "El análisis de la imagen no está disponible temporalmente. Inténtalo de nuevo en un momento.",
         "ru": "Проверка изображения временно недоступна. Повторите попытку через некоторое время.",
+        "fr": "L'analyse de l'image est temporairement indisponible. Réessayez dans un instant.",
     }
     response = Base.Answer(
         api_status_code=500,
@@ -512,10 +515,13 @@ async def custom_500_handler(_, __):
 
     return Errors.InternalServerError(lang=_.headers.get("NDCLANG", "en"))
 
+
 # Audit aggregates are bounded and contain no routes, tokens or user contents.
 from helpers.runtime_probe import Probe, RequestTimingMiddleware
-_performance_probe = Probe('api')
+
+_performance_probe = Probe("api")
 _original_lifespan = app.router.lifespan_context
+
 
 @asynccontextmanager
 async def _measured_lifespan(application):
@@ -525,6 +531,7 @@ async def _measured_lifespan(application):
             yield
     finally:
         await _performance_probe.stop()
+
 
 app.router.lifespan_context = _measured_lifespan
 app.add_middleware(RequestTimingMiddleware, probe=_performance_probe)

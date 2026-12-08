@@ -335,6 +335,11 @@ _BAN_TEXT = {
         "The community {name} was removed from your community list.",
         "Reason: {reason}",
     ),
+    "fr": (
+        "Vous avez été banni de {name}",
+        "La communauté {name} a été retirée de votre liste de communautés.",
+        "Motif : {reason}",
+    ),
 }
 
 
@@ -519,11 +524,26 @@ async def admin_action(
         elif operation == 114:
             featuredType = value.get("featuredType")
             featuredDuration = value.get("featuredDuration")
+            if featuredType not in (0, 1, 2):
+                db.close()
+                return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+            now_ms = int(timestamp() * 1000)
+            featured_until = None
+            if featuredType == 1:
+                # A non-numeric or absurd duration used to break the whole feed.
+                if type(featuredDuration) not in (int, float) or featuredDuration <= 0:
+                    db.close()
+                    return Errors.InvalidRequest(
+                        timestamp() - t1, lang=request.state.lang
+                    )
+                featuredDuration = int(min(featuredDuration, 30 * 24 * 60 * 60))
+                featured_until = now_ms + featuredDuration * 1000
             await table.update_one(
                 {"id": object_id},
                 {
                     "$set": {
-                        "featuredTime": int(timestamp() * 1000),
+                        "featuredTime": now_ms,
+                        "featuredUntil": featured_until,
                         "featuredDuration": featuredDuration,
                         "featuredType": featuredType,
                         "featuredBy": request.state.session["uid"],

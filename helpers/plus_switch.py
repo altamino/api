@@ -227,6 +227,7 @@ _REQUIRED = {
     "pt": "Recurso exclusivo do Amino+",
     "es": "Función exclusiva de Amino+",
     "ru": "Доступно только с Amino+",
+    "fr": "Fonctionnalité réservée aux membres Amino+",
     "en": "This feature is for Amino+ members",
 }
 

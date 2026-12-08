@@ -48,6 +48,7 @@ async def notify(db, uid, action):
                 "pt": "Seu beneficio Amino+ foi atualizado pela equipe.",
                 "es": "Tu beneficio Amino+ fue actualizado por el equipo.",
                 "en": "Your Amino+ benefit was updated by the team.",
+                "fr": "Votre avantage Amino+ a été mis à jour par l'équipe.",
             }
             payload = Push.Payload(
                 0,

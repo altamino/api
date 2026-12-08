@@ -14,7 +14,7 @@ from helpers.aquarium import Aether, Blake, Ferret
 from helpers.config import Config
 from helpers.database.models import Community, Global, ModelFabric
 from helpers.database.mongo import Database
-from helpers.decorators.turtlelimit import TurtleTime, turtlelimiter
+from helpers.decorators.turtlelimit import CAPTCHA_TTL, TurtleTime, turtlelimiter
 from helpers.functions import get_ip
 from helpers.imageTools import ImageTools
 from helpers.processors.cache import CacheProcessor
@@ -220,11 +220,13 @@ async def requestCode(request: Request):
     if not await EmailProcessor.Validate(reciever):
         return Errors.InvalidEmail(timestamp() - t1, lang=request.state.lang)
 
-    inspector = Aether.encode("email:" + reciever).decode()
+    # hex, not base64: this value is sent as Turnstile's cdata, which only
+    # accepts alphanumerics, "_" and "-" (base64 adds "=")
+    inspector = Aether.encode_hex("email:" + reciever)
     turtle = await CacheProcessor.Get(inspector, prefix="turtlelimiter:")
     if turtle is None:
         await CacheProcessor.Make(
-            inspector, "X", prefix="turtlelimiter:", expiring_after=60
+            inspector, "X", prefix="turtlelimiter:", expiring_after=CAPTCHA_TTL
         )
         turtle = "X"
 

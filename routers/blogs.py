@@ -60,6 +60,41 @@ async def get_recommended_blogs(request: Request, ndcId: int):
     return Base.Answer({"blogList": []})
 
 
+def _featured_window_expr(current_time: int, op: str = "$gt") -> dict:
+    """Expiry comparison that tolerates legacy non-numeric featured fields.
+
+    A stored `featuredUntil` (ms) is authoritative; otherwise fall back to
+    featuredTime + featuredDuration*1000, coercing with $convert so one bad
+    document cannot 500 the whole feed.
+    """
+    legacy = {
+        "$add": [
+            {
+                "$convert": {
+                    "input": "$featuredTime",
+                    "to": "long",
+                    "onError": 0,
+                    "onNull": 0,
+                }
+            },
+            {
+                "$multiply": [
+                    {
+                        "$convert": {
+                            "input": "$featuredDuration",
+                            "to": "long",
+                            "onError": 0,
+                            "onNull": 0,
+                        }
+                    },
+                    1000,
+                ]
+            },
+        ]
+    }
+    return {op: [{"$ifNull": ["$featuredUntil", legacy]}, current_time]}
+
+
 @blog_methods.post("/x{ndcId}/s/feed/featured/reorder")
 @not_banned()
 async def reorder_featured_blogs(request: Request, ndcId: int, body: dict):
@@ -85,9 +120,47 @@ async def reorder_featured_blogs(request: Request, ndcId: int, body: dict):
     table = db.get(f"x{ndcId}", "Blogs")
 
     for index, object_id in enumerate(object_id_list):
+        # Reordering changes display order only. Freeze the expiry for legacy
+        # documents first so the window is not silently extended.
         await table.update_one(
             {"id": object_id},
-            {"$set": {"featuredTime": base_time - index}},
+            [
+                {
+                    "$set": {
+                        "featuredUntil": {
+                            "$ifNull": [
+                                "$featuredUntil",
+                                {
+                                    "$add": [
+                                        {
+                                            "$convert": {
+                                                "input": "$featuredTime",
+                                                "to": "long",
+                                                "onError": 0,
+                                                "onNull": 0,
+                                            }
+                                        },
+                                        {
+                                            "$multiply": [
+                                                {
+                                                    "$convert": {
+                                                        "input": "$featuredDuration",
+                                                        "to": "long",
+                                                        "onError": 0,
+                                                        "onNull": 0,
+                                                    }
+                                                },
+                                                1000,
+                                            ]
+                                        },
+                                    ]
+                                },
+                            ]
+                        },
+                        "featuredTime": base_time - index,
+                    }
+                }
+            ],
         )
 
     db.close()
@@ -105,6 +178,7 @@ async def get_featured_blogs(
 ):
 
     from helpers.blog_page import project_blog_page
+
     t1 = timestamp()
     size = size if 0 < size < 101 else 25
     start = parse_page_token(pageToken, start)
@@ -115,20 +189,7 @@ async def get_featured_blogs(
     query = {
         "catalogSourceItemId": {"$exists": False},
         "$or": [
-            {
-                "featuredType": 1,
-                "$expr": {
-                    "$gt": [
-                        {
-                            "$add": [
-                                "$featuredTime",
-                                {"$multiply": ["$featuredDuration", 1000]},
-                            ]
-                        },
-                        current_time,
-                    ]
-                },
-            },
+            {"featuredType": 1, "$expr": _featured_window_expr(current_time)},
             {"featuredType": 2},
         ],
     }
@@ -141,7 +202,9 @@ async def get_featured_blogs(
         .sort([("featuredType", DESCENDING), ("featuredTime", DESCENDING)])
     ]
 
-    blogList = await project_blog_page(db, ndcId, request.state.session.get('uid'), blogs)
+    blogList = await project_blog_page(
+        db, ndcId, request.state.session.get("uid"), blogs
+    )
 
     featuredList = [
         {
@@ -175,6 +238,7 @@ async def get_blog_category_list(
     size: int = 25,
 ):
     from helpers.blog_page import project_blog_page
+
     t1 = timestamp()
     size = size if 0 < size < 101 else 25
     start = parse_page_token(pageToken, start)
@@ -183,7 +247,15 @@ async def get_blog_category_list(
     table = db.get(f"x{ndcId}", "Blogs")
 
     if categoryId == "featured":
-        query = {"featuredType": {"$in": [1, 2]}}
+        query = {
+            "$or": [
+                {
+                    "featuredType": 1,
+                    "$expr": _featured_window_expr(int(time() * 1000)),
+                },
+                {"featuredType": 2},
+            ]
+        }
         sort_field = "featuredTime"
     else:
         query = {
@@ -203,7 +275,9 @@ async def get_blog_category_list(
         .sort(sort_field, DESCENDING)
     ]
 
-    blogList = await project_blog_page(db, ndcId, request.state.session.get('uid'), blogs)
+    blogList = await project_blog_page(
+        db, ndcId, request.state.session.get("uid"), blogs
+    )
 
     db.close()
     return Base.Answer(
@@ -225,6 +299,7 @@ async def get_featured_more(
     size: int = 25,
 ):
     from helpers.blog_page import project_blog_page
+
     t1 = timestamp()
     size = size if 0 < size < 101 else 25
     start = parse_page_token(pageToken, start)
@@ -235,17 +310,7 @@ async def get_featured_more(
     query = {
         "catalogSourceItemId": {"$exists": False},
         "featuredType": 1,
-        "$expr": {
-            "$lte": [
-                {
-                    "$add": [
-                        "$featuredTime",
-                        {"$multiply": ["$featuredDuration", 1000]},
-                    ]
-                },
-                current_time,
-            ]
-        },
+        "$expr": _featured_window_expr(current_time, "$lte"),
     }
 
     blogs = [
@@ -256,7 +321,9 @@ async def get_featured_more(
         .sort("createdTime", DESCENDING)
     ]
 
-    blogList = await project_blog_page(db, ndcId, request.state.session.get('uid'), blogs)
+    blogList = await project_blog_page(
+        db, ndcId, request.state.session.get("uid"), blogs
+    )
     blogList = [_wrap_wiki_for_blog_feed(item) for item in blogList]
 
     db.close()
@@ -293,6 +360,7 @@ async def get_latest_blog_posts(
     q: Union[str, None] = None,
 ):
     from helpers.blog_page import project_blog_page
+
     t1 = timestamp()
     size = size if 0 < size < 101 else 25
     start = parse_page_token(pageToken, start)
@@ -312,7 +380,9 @@ async def get_latest_blog_posts(
         .sort("createdTime", DESCENDING)
     ]
 
-    blogList = await project_blog_page(db, ndcId, request.state.session.get('uid'), blogs)
+    blogList = await project_blog_page(
+        db, ndcId, request.state.session.get("uid"), blogs
+    )
     blogList = [_wrap_wiki_for_blog_feed(item) for item in blogList]
 
     db.close()
@@ -389,7 +459,10 @@ async def get_blogs(
         ]
 
     from helpers.blog_page import project_blog_page
-    blogList = await project_blog_page(db, ndcId, request.state.session.get("uid"), blogs)
+
+    blogList = await project_blog_page(
+        db, ndcId, request.state.session.get("uid"), blogs
+    )
     extra = {}
     if is_wiki:
         from routers.catalog import favorites_mapping
@@ -490,6 +563,7 @@ async def announcement(
     exact: bool = False,
 ):
     from helpers.blog_page import project_blog_page
+
     t1 = timestamp()
     size = size if 0 < size < 101 else 25
     start = max(0, parse_page_token(pageToken, start))
@@ -524,7 +598,10 @@ async def announcement(
             .limit(size)
             .to_list(size)
         )
-        blogList = [_announcement_cover(item) for item in await project_blog_page(db, 0, uid, blogs)]
+        blogList = [
+            _announcement_cover(item)
+            for item in await project_blog_page(db, 0, uid, blogs)
+        ]
         return Base.Answer(
             {
                 "blogList": blogList,
@@ -1240,57 +1317,84 @@ async def tip_blog(request: Request, blogId: str, ndcId: int = 0):
         db.close()
         return Errors.DataNotExist(spent_time=timestamp() - t1, lang=request.state.lang)
 
-    # Update blog tipInfo leaderboard
-    tip_info = blog.get("tipInfo", {})
-    tippers_list = tip_info.get("tippersList", [])
-
-    tipper_entry = next((t for t in tippers_list if t.get("uid") == trigger_uid), None)
-    if tipper_entry:
-        tipper_entry["totalTippedCoins"] = round(
-            tipper_entry.get("totalTippedCoins", 0.0) + coins, 2
-        )
-    else:
+    # Update blog tipInfo leaderboard. Atomic counters: concurrent tips must not
+    # overwrite each other. The document shape is unchanged.
+    inc = await blogs_table.update_one(
+        {"id": blogId, "tipInfo.tippersList.uid": trigger_uid},
+        {
+            "$inc": {
+                "tipInfo.tippedCoins": coins,
+                "tipInfo.tippersList.$.totalTippedCoins": coins,
+            }
+        },
+    )
+    if inc.matched_count == 0:
         ndc_users = db.get(f"x{ndcId}", "Users")
         ndc_sender = await ndc_users.find_one({"id": trigger_uid}) or sender
-        tipper_entry = {
-            "uid": trigger_uid,
-            "nickname": ndc_sender.get("nickname", ""),
-            "icon": ndc_sender.get("icon"),
-            "reputation": ndc_sender.get("reputation", 0),
-            "totalTippedCoins": round(coins, 2),
-        }
-        tippers_list.append(tipper_entry)
-
-    tippers_list.sort(key=lambda x: x.get("totalTippedCoins", 0.0), reverse=True)
-    new_tipped_coins = round(tip_info.get("tippedCoins", 0.0) + coins, 2)
-
+        await blogs_table.update_one(
+            {"id": blogId, "tipInfo.tippersList.uid": {"$ne": trigger_uid}},
+            {
+                "$inc": {"tipInfo.tippedCoins": coins},
+                "$push": {
+                    "tipInfo.tippersList": {
+                        "$each": [
+                            {
+                                "uid": trigger_uid,
+                                "nickname": ndc_sender.get("nickname", ""),
+                                "icon": ndc_sender.get("icon"),
+                                "reputation": ndc_sender.get("reputation", 0),
+                                "totalTippedCoins": coins,
+                            }
+                        ],
+                        "$sort": {"totalTippedCoins": -1},
+                    }
+                },
+            },
+        )
+    tip_options = [
+        {"value": 2, "icon": "https://media.altamino.top/monetization/coins.png"},
+        {
+            "value": 10,
+            "icon": "https://media.altamino.top/monetization/stack_of_coins.png",
+        },
+        {
+            "value": 50,
+            "icon": "https://media.altamino.top/monetization/tall_stack_of_coins.png",
+        },
+    ]
+    tip_custom_option = {
+        "value": None,
+        "icon": "https://media.altamino.top/monetization/bag_of_coins.png",
+    }
+    await blogs_table.update_one(
+        {"id": blogId},
+        {
+            "$set": {
+                "tipInfo.tippable": True,
+                "tipInfo.tipMinCoin": 1,
+                "tipInfo.tipMaxCoin": 500,
+                "tipInfo.tipOptionList": tip_options,
+                "tipInfo.tipCustomOption": tip_custom_option,
+            }
+        },
+    )
+    fresh = await blogs_table.find_one({"id": blogId}, {"tipInfo": 1})
+    tip_info = (fresh or {}).get("tipInfo", {})
+    tippers_list = sorted(
+        tip_info.get("tippersList", []),
+        key=lambda x: x.get("totalTippedCoins", 0.0),
+        reverse=True,
+    )
     updated_tip_info = {
-        "tipOptionList": [
-            {"value": 2, "icon": "https://media.altamino.top/monetization/coins.png"},
-            {
-                "value": 10,
-                "icon": "https://media.altamino.top/monetization/stack_of_coins.png",
-            },
-            {
-                "value": 50,
-                "icon": "https://media.altamino.top/monetization/tall_stack_of_coins.png",
-            },
-        ],
+        "tipOptionList": tip_options,
         "tipMaxCoin": 500,
         "tippersCount": len(tippers_list),
         "tippable": True,
         "tipMinCoin": 1,
-        "tipCustomOption": {
-            "value": None,
-            "icon": "https://media.altamino.top/monetization/bag_of_coins.png",
-        },
-        "tippedCoins": new_tipped_coins,
+        "tipCustomOption": tip_custom_option,
+        "tippedCoins": tip_info.get("tippedCoins", 0),
         "tippersList": tippers_list,
     }
-
-    await blogs_table.update_one(
-        {"id": blogId}, {"$set": {"tipInfo": updated_tip_info}}
-    )
     db.close()
 
     return Base.Answer({"tipInfo": updated_tip_info}, spent_time=timestamp() - t1)
@@ -1334,13 +1438,26 @@ async def get_blog_tiped_users_summary(
 
     tipped_user_list = []
     local_rows, global_rows = {}, {}
-    page_ids = list(dict.fromkeys(e["uid"] for e in page if isinstance(e.get("uid"), str) and e["uid"]))
+    page_ids = list(
+        dict.fromkeys(
+            e["uid"] for e in page if isinstance(e.get("uid"), str) and e["uid"]
+        )
+    )
     for offset in range(0, len(page_ids), 128):
-        query = {"id": {"$in": page_ids[offset:offset + 128]}}
+        query = {"id": {"$in": page_ids[offset : offset + 128]}}
         async for user in ndc_users.find(query):
             local_rows.setdefault(user["id"], user)
-        async for user in g_table.find(query, {"id": 1, "tagList": 1, "isPaidSubscriber": 1,
-                                                "isTeamMember": 1, "isVerified": 1, "status": 1}):
+        async for user in g_table.find(
+            query,
+            {
+                "id": 1,
+                "tagList": 1,
+                "isPaidSubscriber": 1,
+                "isTeamMember": 1,
+                "isVerified": 1,
+                "status": 1,
+            },
+        ):
             global_rows.setdefault(user["id"], user)
     for entry in page:
         uid = entry.get("uid")
@@ -1686,6 +1803,7 @@ async def get_quiz_best(
     size: int = 25,
 ):
     from helpers.blog_page import project_blog_page
+
     t1 = timestamp()
     size = size if 0 < size < 101 else 25
     start = parse_page_token(pageToken, start)
@@ -1703,7 +1821,9 @@ async def get_quiz_best(
         .sort("quizPlayedTimes", DESCENDING)
     ]
 
-    blogList = await project_blog_page(db, ndcId, request.state.session.get('uid'), blogs)
+    blogList = await project_blog_page(
+        db, ndcId, request.state.session.get("uid"), blogs
+    )
 
     db.close()
     return Base.Answer(
@@ -1725,6 +1845,7 @@ async def get_quiz_trending(
     size: int = 25,
 ):
     from helpers.blog_page import project_blog_page
+
     t1 = timestamp()
     size = size if 0 < size < 101 else 25
     start = parse_page_token(pageToken, start)
@@ -1740,7 +1861,9 @@ async def get_quiz_trending(
         .sort("createdTime", DESCENDING)
     ]
 
-    blogList = await project_blog_page(db, ndcId, request.state.session.get('uid'), blogs)
+    blogList = await project_blog_page(
+        db, ndcId, request.state.session.get("uid"), blogs
+    )
 
     db.close()
     return Base.Answer(

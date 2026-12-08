@@ -20,7 +20,12 @@ sticker_assets = APIRouter()  # plain route: image loaders send no app headers
 
 STAR_PATH = "/static/v1/sticker-star.png"
 MAX_STICKERS = 100
-NAMES = {"pt": "Minhas figurinhas", "es": "Mis stickers", "en": "My Stickers"}
+NAMES = {
+    "pt": "Minhas figurinhas",
+    "es": "Mis stickers",
+    "en": "My Stickers",
+    "fr": "Mes autocollants",
+}
 _STAR_PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAJAAAACQCAYAAADnRuK4AAAGBUlEQVR4nO2d4ZWbOhCFKYEStoQtwSVsCS5hS3AH24Fdgktw"
     "CS7BJVBC3nnnQEIcBBJIc+9I98f3M8mHuUEMM4juer12QuwFLiB8AxcQvoELCN/ABYRv4ALCN3AB4Ru4gPANXED4Bi4gfAMX"

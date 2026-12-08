@@ -60,7 +60,10 @@ async def record(db, ndcId: int, owner: str, visitor: str):
 
 
 async def _last_check(db, ndcId, owner):
-    row = await _checks(db).find_one({"ndcId": ndcId, "owner": owner}) or {}
+    row = (
+        await _checks(db).find_one({"ndcId": ndcId, "owner": owner}, {"checkedAt": 1})
+        or {}
+    )
     return row.get("checkedAt")
 
 
@@ -91,15 +94,22 @@ async def mark_checked(db, ndcId: int, owner: str):
 
 
 async def total_count(db, ndcId: int, owner: str):
-    return min(await _visits(db).count_documents({"ndcId": ndcId, "owner": owner}, limit=CAPACITY), CAPACITY)
+    return min(
+        await _visits(db).count_documents(
+            {"ndcId": ndcId, "owner": owner}, limit=CAPACITY
+        ),
+        CAPACITY,
+    )
 
 
 async def counts(db, ndcId: int, owner: str):
     query = {"ndcId": ndcId, "owner": owner}
-    total = min(await _visits(db).count_documents(query), CAPACITY)
+    total = min(await _visits(db).count_documents(query, limit=CAPACITY), CAPACITY)
     last = await _last_check(db, ndcId, owner)
     unread = (
-        await _visits(db).count_documents(dict(query, visitTime={"$gt": last}))
+        await _visits(db).count_documents(
+            dict(query, visitTime={"$gt": last}), limit=CAPACITY
+        )
         if last
         else total
     )

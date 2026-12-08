@@ -16,7 +16,7 @@ class Config:
     """
 
     # static values
-    LANG_SEGMENTS = ["en", "ru", "es", "ar", "pt", "zh-Hans"]
+    LANG_SEGMENTS = ["en", "ru", "es", "ar", "pt", "zh-Hans", "fr"]
 
     # database connection settings (required)
     REDIS_CONNECTION_STRING = environ.get("REDIS_CONNECTION_STRING")
@@ -106,11 +106,16 @@ class Config:
 
     @classmethod
     def validate(cls) -> None:
-        """Fail fast on a configuration that silently weakens password hashing.
+        """Fail fast on a configuration that silently weakens a protection.
 
         Blake() uses PASSWORD_SALT as the hash key. If it is missing the key is
         None and every password hash becomes unkeyed: anyone holding the database
         could crack passwords without any secret at all.
+
+        Aether() uses AETHER_KEY to build the inspectors used by turtlelimit.
+        Without it every worker encrypts with its own random key, so one user's
+        rate-limit counter is split between workers and the limit is multiplied
+        by the worker count.
         """
         if not cls.PASSWORD_SALT:
             raise RuntimeError(
@@ -120,4 +125,11 @@ class Config:
         if len(cls.PASSWORD_SALT) < 16:
             logging.getLogger(__name__).warning(
                 "PASSWORD_SALT is shorter than 16 characters; use a long random value."
+            )
+        if not cls.AETHER_KEY:
+            raise RuntimeError(
+                "AETHER_KEY is not set. Turtlelimit inspectors would be built with "
+                "a random per-process key, splitting rate-limit counters between "
+                "workers; set AETHER_KEY (16, 24 or 32 bytes) in the environment "
+                "before starting."
             )

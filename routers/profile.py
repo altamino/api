@@ -326,7 +326,9 @@ async def check_in_stats(
 
     db = await Database().init()
     table = db.get(f"x{ndcId}", table="Users")
-    row = await table.find_one({"id": userId}, {"_id": 0, "createdTime": 1, "checkInHistory": 1})
+    row = await table.find_one(
+        {"id": userId}, {"_id": 0, "createdTime": 1, "checkInHistory": 1}
+    )
     db.close()
 
     if row is None:
@@ -471,13 +473,29 @@ async def get_user_achievements(request: Request, userId: str, ndcId: int):
     blogs_count = await blogs_table.count_documents({"authorId": userId, "status": 0})
     db.close()
 
+    # The counters are reset lazily when a new chunk arrives; an inactive member
+    # would otherwise keep showing yesterday's / last week's totals.
+    now = datetime.now(UTC)
+    today = now.strftime("%Y-%m-%d")
+    week = (now - timedelta(days=now.weekday())).strftime("%Y-%m-%d")
+    seconds_24h = (
+        int((row.get("minutesPerDay") or 0) * 60)
+        if row.get("lastActiveDay") == today
+        else 0
+    )
+    seconds_7d = (
+        int((row.get("minutesPerWeek") or 0) * 60)
+        if row.get("lastActiveWeek") == week
+        else 0
+    )
+
     return Base.Answer(
         {
             "achievements": {
                 "numberOfPostsCreated": blogs_count,
                 "numberOfMembersCount": len(row.get("whoFollows", [])),
-                "secondsSpentOfLast24Hours": int(row.get("minutesPerDay", 0) * 60),
-                "secondsSpentOfLast7Days": int(row.get("minutesPerWeek", 0) * 60),
+                "secondsSpentOfLast24Hours": seconds_24h,
+                "secondsSpentOfLast7Days": seconds_7d,
             }
         },
         spent_time=timestamp() - t1,
@@ -1021,11 +1039,6 @@ async def set_user_profile_push(request: Request, ndcId: int = 0):
     )
 
 
-async def _is_online(ndcId: int, uid: str) -> bool:
-    # The public online marker is the same key used by the list lookup.
-    return bool(await get_redis().exists(f"x{ndcId}:online:{uid}"))
-
-
 async def _get_online_uids(ndcId: int) -> list[str]:
     redis = get_redis()
     pattern = f"x{ndcId}:online:*"
@@ -1034,6 +1047,16 @@ async def _get_online_uids(ndcId: int) -> list[str]:
         # key format is x{ndcId}:online:{uid}
         uids.append(key.split(":")[-1])
     return uids
+
+
+async def _is_online(ndcId: int, uid: str) -> bool:
+    """Global scope (ndcId=0) means online in any community, not just x0."""
+    redis = get_redis()
+    if ndcId:
+        return bool(await redis.exists(f"x{ndcId}:online:{uid}"))
+    async for _ in redis.scan_iter(match=f"x*:online:{uid}", count=1024):
+        return True
+    return False
 
 
 @profile_methods.get("/g/s/user-profile/{uid}")
@@ -1238,8 +1261,9 @@ async def edit_user_info(
     if extensions:
         if isinstance(extensions.get("defaultBubbleId"), str):
             requested_bubble = extensions["defaultBubbleId"]
-        # Only an explicit global content-language change may modify the account preference.
-        if ndcId == 0 and "contentLanguage" in extensions:
+        # An explicit content-language change is a global account preference, no
+        # matter which route the client uses to save it.
+        if "contentLanguage" in extensions:
             from helpers.community_discovery import normalize_segment
 
             selected = normalize_segment(extensions.get("contentLanguage"))
@@ -1258,11 +1282,15 @@ async def edit_user_info(
             if "backgroundMediaList" in style:
                 raw_background = style["backgroundMediaList"]
                 if isinstance(raw_background, list):
-                    preparedQueries["backgroundMediaList"] = MediaList.List(raw_background[:50])
+                    preparedQueries["backgroundMediaList"] = MediaList.List(
+                        raw_background[:50]
+                    )
                 elif raw_background is None:
                     preparedQueries["backgroundMediaList"] = None
                 else:
-                    return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+                    return Errors.InvalidRequest(
+                        timestamp() - t1, lang=request.state.lang
+                    )
 
     if len(preparedQueries) == 0 and lang is None:
         return Base.Answer({"exceptions": "No data provided."})
@@ -1583,7 +1611,6 @@ async def get_blocked_users(
     page = blocked_uids[start : start + size]
 
     user_profile_list = []
-    online_uids = await _get_online_uids(ndcId) if page else set()
 
     for uid in page:
         row2 = await local_table.find_one({"id": uid})
@@ -1612,7 +1639,7 @@ async def get_blocked_users(
 
             row2 = global_row | row2
 
-        if uid in online_uids:
+        if await _is_online(ndcId, uid):
             row2["onlineStatus"] = row2.get("onlineStatus", OnlineStatus.ONLINE)
         else:
             row2["onlineStatus"] = OnlineStatus.OFFLINE

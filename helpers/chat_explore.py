@@ -1,8 +1,9 @@
 """Native Global Explore: public-only room discovery. The index stores pointers, not content."""
 
 from datetime import datetime, timedelta, timezone
-from helpers.database.mongo import Database
+
 from helpers.community_ranking import public_filter
+from helpers.database.mongo import Database
 from helpers.functions import calculate_page_tokens, parse_page_token
 from helpers.native_access import NativeAccess, NativeError
 from objects import Base, Errors
@@ -197,6 +198,7 @@ def title(kind, language):
     names = {
         "pt": {"live": "Chats ao vivo", "published": "Publicados no Global"},
         "es": {"live": "Chats en vivo", "published": "Publicados en Global"},
+        "fr": {"live": "Chats en direct", "published": "Publiés sur Global"},
     }
     return names.get(str(language).split("-")[0].lower(), {}).get(kind, CATALOG[kind])
 

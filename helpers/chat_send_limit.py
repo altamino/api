@@ -8,7 +8,7 @@ from helpers.aquarium import Aether
 from helpers.chat_media_metadata import validate_extensions
 from helpers.config import Config
 from helpers.database.redis import get as get_redis
-from helpers.decorators.turtlelimit import TurtleTime, turtlelimiter
+from helpers.decorators.turtlelimit import CAPTCHA_TTL, TurtleTime, turtlelimiter
 from helpers.processors.cache import CacheProcessor
 from objects import Errors
 
@@ -90,14 +90,16 @@ def chat_send_limiter(func):
             return await regular(*args, **kwargs)
         if await consume(session["uid"]):
             return await func(*args, **kwargs)
-        inspector = Aether.encode(
+        # hex, not base64: this value is sent as Turnstile's cdata, which
+        # only accepts alphanumerics, "_" and "-" (base64 adds "=")
+        inspector = Aether.encode_hex(
             dumps(
                 {"case": "send-message-media", "user": UUID(session["uid"]).hex},
                 ensure_ascii=False,
             )
-        ).decode()
+        )
         await CacheProcessor.Make(
-            inspector, value=1, prefix="turtlelimiter:", expiring_after=120
+            inspector, value=1, prefix="turtlelimiter:", expiring_after=CAPTCHA_TTL
         )
         return Errors.VerificationRequired(
             Config.API_BASE_URL + "/api/v1/turtle/hello?inspector=" + inspector

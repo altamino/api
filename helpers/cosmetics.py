@@ -24,16 +24,16 @@ HEX = re.compile(r"#[0-9A-Fa-f]{6}")
 INACTIVE_STATUS = (5, 9, 10)
 
 EFFECTS = {
-    "confetti": {"pt": "Confete", "es": "Confeti", "en": "Confetti"},
-    "snow": {"pt": "Neve", "es": "Nieve", "en": "Snowfall"},
-    "sakura": {"pt": "Pétalas de sakura", "es": "Pétalos de sakura", "en": "Sakura petals"},
-    "hearts": {"pt": "Corações", "es": "Corazones", "en": "Hearts"},
-    "stars": {"pt": "Chuva de estrelas", "es": "Lluvia de estrellas", "en": "Starfall"},
-    "embers": {"pt": "Brasas", "es": "Brasas", "en": "Embers"},
-    "bubbles": {"pt": "Bolhas", "es": "Burbujas", "en": "Bubbles"},
-    "sparkles": {"pt": "Brilhos", "es": "Destellos", "en": "Sparkles"},
-    "aurora": {"pt": "Aurora", "es": "Aurora", "en": "Aurora"},
-    "pixels": {"pt": "Pixels", "es": "Píxeles", "en": "Pixels"},
+    "confetti": {"pt": "Confete", "es": "Confeti", "en": "Confetti", "fr": "Confettis"},
+    "snow": {"pt": "Neve", "es": "Nieve", "en": "Snowfall", "fr": "Neige"},
+    "sakura": {"pt": "Pétalas de sakura", "es": "Pétalos de sakura", "en": "Sakura petals", "fr": "Pétales de sakura"},
+    "hearts": {"pt": "Corações", "es": "Corazones", "en": "Hearts", "fr": "Cœurs"},
+    "stars": {"pt": "Chuva de estrelas", "es": "Lluvia de estrellas", "en": "Starfall", "fr": "Pluie d'étoiles"},
+    "embers": {"pt": "Brasas", "es": "Brasas", "en": "Embers", "fr": "Braises"},
+    "bubbles": {"pt": "Bolhas", "es": "Burbujas", "en": "Bubbles", "fr": "Bulles"},
+    "sparkles": {"pt": "Brilhos", "es": "Destellos", "en": "Sparkles", "fr": "Étincelles"},
+    "aurora": {"pt": "Aurora", "es": "Aurora", "en": "Aurora", "fr": "Aurore"},
+    "pixels": {"pt": "Pixels", "es": "Píxeles", "en": "Pixels", "fr": "Pixels"},
 }
 
 
@@ -63,7 +63,7 @@ def colors(value):
 
 
 def effect_catalog(lang="en"):
-    lang = lang if lang in ("pt", "es", "en") else "en"
+    lang = lang if lang in ("pt", "es", "en", "fr") else "en"
     return [{"effectId": k, "label": v.get(lang) or v["en"]} for k, v in EFFECTS.items()]
 
 

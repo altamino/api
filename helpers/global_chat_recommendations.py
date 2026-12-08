@@ -5,6 +5,7 @@ channel leases; never show private, banned, fans-only or hidden rooms.
 """
 
 import json
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 from helpers.community_ranking import public_filter
@@ -76,9 +77,25 @@ async def _candidates(db, viewer, cutoff):
 
     # Retain original Global public chat discovery for users who are actively
     # chatting in x0 even when the room does not have a live voice channel.
+    # Read leases in bounded mget batches instead of one Redis round trip each.
     redis = get_redis()
+    keys = []
     async for key in redis.scan_iter(match="x0:activity:*", count=2048):
-        raw = await redis.get(key)
+        keys.append(key)
+        if len(keys) >= 128:
+            await _merge_activities(db, redis, live, keys)
+            keys = []
+    if keys:
+        await _merge_activities(db, redis, live, keys)
+    return live
+
+
+async def _merge_activities(db, redis, live, keys):
+    # Bound reads to one fresh lease/ACL snapshot, never cached across feeds.
+    from helpers.native_access import native_id
+
+    activities = []
+    for raw in await redis.mget(keys):
         try:
             entry = json.loads(raw) if raw else {}
         except (TypeError, ValueError):
@@ -95,21 +112,41 @@ async def _candidates(db, viewer, cutoff):
         if not isinstance(uid, str):
             continue
         try:
-            if not await NativeAccessVisible(db, uid, 0, tid):
-                continue
+            native_id(tid)
         except NativeError:
+            continue
+        activities.append((tid, uid))
+    if not activities:
+        return
+    access = NativeAccess()
+    access.db = db
+    visible = await access.visible_targets(list({uid for _, uid in activities}), 0)
+    tids = list({tid for tid, uid in activities if uid in visible})
+    if not tids:
+        return
+    rooms = {}
+    duplicates = set()
+    async for room in db.get("x0", "Chats").find(
+        {"id": {"$in": tids}}, {"id": 1, "status": 1, "memberList": 1, "bannedUids": 1}
+    ):
+        tid = room.get("id")
+        if tid in rooms:
+            duplicates.add(tid)
+        else:
+            rooms[tid] = room
+    for tid, uid in activities:
+        room = rooms.get(tid)
+        if (
+            uid not in visible
+            or tid in duplicates
+            or not room
+            or room.get("status", 0) in (5, 9, 10)
+            or uid not in room.get("memberList", [])
+            or uid in room.get("bannedUids", [])
+        ):
             continue
         target = live.setdefault((0, tid), {"uids": set(), "type": 0, "live": False})
         target["uids"].add(uid)
-    return live
-
-
-async def NativeAccessVisible(db, uid, ndc, tid):
-    """Validate x0 activity using the same native access policy as before."""
-    access = NativeAccess()
-    access.db = db
-    await access.room(uid, ndc, tid)
-    return await access.visible(uid, ndc)
 
 
 async def _eligible_rows(db, viewer, candidates):
@@ -136,20 +173,29 @@ async def _eligible_rows(db, viewer, candidates):
             continue
         if item["live"] and room.get("channelType") != item["type"]:
             continue  # Closed or changed live: don't show a stale badge.
-        valid = []
-        for uid in sorted(item["uids"]):
-            if uid not in (room.get("memberList") or []) or uid in room.get(
-                "bannedUids", []
-            ):
-                continue
-            try:
-                if await access.visible(uid, ndc):
-                    valid.append(uid)
-            except NativeError:
-                continue
-        if not valid:
-            continue
-        rows.append((ndc, room, valid, item["live"]))
+        members = set(room.get("memberList") or [])
+        banned = set(room.get("bannedUids") or [])
+        valid = [
+            uid for uid in sorted(item["uids"]) if uid in members and uid not in banned
+        ]
+        if valid:
+            rows.append((ndc, room, valid, item["live"]))
+    # Fresh authorization is shared only within this one feed operation. Reuse
+    # the existing bounded batch ACL reader, never cached snapshots or DTOs.
+    targets = defaultdict(set)
+    for ndc, room, uids, is_live in rows:
+        targets[ndc].update(uids)
+    visible = {}
+    for ndc, uids in targets.items():
+        try:
+            visible[ndc] = await access.visible_targets(sorted(uids), ndc)
+        except NativeError:
+            visible[ndc] = set()
+    rows = [
+        (ndc, room, [uid for uid in uids if uid in visible[ndc]], is_live)
+        for ndc, room, uids, is_live in rows
+    ]
+    rows = [row for row in rows if row[2]]
     rows.sort(key=lambda x: (-int(x[3]), -len(x[2]), x[0], x[1]["id"]))
     return rows, public
 

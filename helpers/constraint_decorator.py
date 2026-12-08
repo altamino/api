@@ -25,14 +25,18 @@ def not_banned(check_global: bool = True):
             db = await Database().init()
             try:
                 if check_global or ndcId == 0:
-                    row = await db.get(table="Users").find_one({"id": uid})
+                    row = await db.get(table="Users").find_one(
+                        {"id": uid}, {"status": 1}
+                    )
                     if row and row.get("status", 0) == 9:
                         return Errors.UserBanned(
                             timestamp() - t1, lang=request.state.lang
                         )
 
                 if ndcId != 0:
-                    row = await db.get(f"x{ndcId}", "Users").find_one({"id": uid})
+                    row = await db.get(f"x{ndcId}", "Users").find_one(
+                        {"id": uid}, {"status": 1}
+                    )
                     if row and row.get("status", 0) == 9:
                         return Errors.UserBanned(
                             timestamp() - t1, lang=request.state.lang
@@ -79,8 +83,12 @@ def not_blocked(param: str = "userId"):
             if target_uid and target_uid != uid:
                 db = await Database().init()
                 try:
-                    row = await db.get(table="Users").find_one({"id": target_uid})
-                    trigger_row = await db.get(table="Users").find_one({"id": uid})
+                    row = await db.get(table="Users").find_one(
+                        {"id": target_uid}, {"blockedUidList": 1}
+                    )
+                    trigger_row = await db.get(table="Users").find_one(
+                        {"id": uid}, {"role": 1}
+                    )
                     if (
                         row
                         and uid in row.get("blockedUidList", [])

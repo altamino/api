@@ -1,0 +1,185 @@
+errors:
+    CantProcessData: "Impossible de traiter la demande pour le moment, le chat est couché sur nos serveurs."
+    InvalidRequest: "Requête invalide. Vérifiez les données envoyées ou réessayez plus tard."
+    Exs9: "Ces données existent déjà."
+    SUS: "🤨"
+    WeakPassword: "Mot de passe trop faible. Choisissez-en un autre."
+    UnsupportedClient: "Votre client semble non pris en charge. Essayez de mettre à jour l'application ou contactez les développeurs."
+    ExpiredRequest: "La requête a expiré. Veuillez réessayer."
+    ExpiredSession: "La session a expiré. Veuillez vous reconnecter."
+    InvalidSession: "La session est invalide. Veuillez vous reconnecter."
+    InternalServerError: "Erreur interne du serveur. Si elle persiste, contactez l'équipe de développement d'AltAmino."
+    MailError: "Erreur lors de l'envoi de l'e-mail. Si elle persiste, contactez l'équipe de développement d'AltAmino."
+    WaitMinuteForAnotherCode: "Pas si vite ! Patientez une minute avant de redemander un code."
+    TooManyRequest: "Doucement ! Vous envoyez des requêtes trop rapidement."
+    Forbidden: "Vous essayez d'accéder à une méthode ou un média interdit, ou vous êtes temporairement banni."
+    IpFrozen: "Votre client et votre IP sont gelés pour cause de recherche de vulnérabilités ou de comportement suspect."
+    OutdatedDevice: "Nous ne prenons pas en charge votre appareil car il est obsolète. Désolé. :("
+    InvalidPath: "Cette fonction n'existe pas. Elle sera ajoutée plus tard."
+    UnimplementedPath: "La fonction existe mais n'est pas disponible ou pas encore prête. Réessayez plus tard."
+    PathUnderMaintenance: "La fonction est en maintenance. Réessayez plus tard."
+    PathWorkingInvalid: "La fonction semble mal fonctionner ou des données manquent. Réessayez plus tard ou contactez les développeurs."
+    InvalidMediaContent: "Contenu média invalide. Vérifiez les données envoyées ou réessayez plus tard."
+    NSFWContent: "Ce contenu est interdit au téléchargement."
+    BigMediaContent: "Le contenu média dépasse 5 Mo."
+    NotEnoughCoins: "Vous n'avez pas assez de pièces pour cette transaction."
+    AlreadyClaimed: "Désolé, vous ne pouvez plus faire de check-in."
+    LotteryPlayed: "Vous avez utilisé le nombre maximum de tirages chanceux."
+    LotteryNotAvailable: "Désolé, le tirage chanceux n'est pas disponible. Faites d'abord un check-in."
+    BigMessage: "Le message dépasse 2345 caractères."
+    VerificationRequired: "L'action demandée nécessite une vérification pour prouver que vous n'êtes pas un robot. Résolvez un défi. 👉👈"
+    IncorrectVerificationCode: "Code de vérification invalide. Vérifiez que vous avez copié le bon code."
+    EmailWasTaken: "Cet e-mail est déjà utilisé par un autre compte. Essayez-en un autre."
+    AminoIdWasTaken: "Cet identifiant Amino est déjà utilisé par un autre compte. Essayez-en un autre."
+    NotWorkingEmail: "Désolé, nous ne pouvons pas envoyer de code à cet e-mail. Essayez-en un autre."
+    InvalidEmail: "Cet e-mail est invalide. Essayez-en un autre."
+    ExpiredVerificationCode: "Le lien et le code de vérification ont expiré. Demandez un nouveau code."
+    InvalidVerificationCode: "Le lien et le code de vérification sont invalides. Demandez un nouveau code."
+    VerificationCodeAlreadySent: "Une vérification a déjà été envoyée à votre e-mail. Patientez, vérifiez les spams ou contactez l'équipe d'AltAmino."
+    InvalidLogin: "Identifiants invalides. Vos informations sont-elles correctes ?"
+    AccountNotExist: "Ce compte n'existe pas."
+    DataNotExist: "Les données demandées n'existent pas."
+    AccountDisabled: "Ce compte a été banni par l'équipe AltAmino."
+    AccountDeleted: "Ce compte a été supprimé par son propriétaire."
+    UnverifiedEmail: "Cet e-mail n'est pas vérifié. Avez-vous demandé un code ?"
+    TooManyChatUsers: "Un chat peut contenir au maximum 1000 utilisateurs. :("
+    TooManyInvitedUsers: "Un chat peut inviter au maximum 1000 utilisateurs. :("
+    ChatInvitesForbidden: "Il est interdit d'inviter des utilisateurs ici. :("
+    RemovedFromChat: "Vous avez été retiré de ce chat. Pour une raison quelconque..."
+    UserNotJoined: "Vous ou le membre sélectionné n'êtes pas dans le chat. Rejoignez-le d'abord !"
+    MemberKickedByOrganizer: "Cet utilisateur a été retiré de ce chat et ne peut pas être réinvité."
+    UserBanned: "Vous êtes banni."
+    UserUnavailable: "Utilisateur introuvable."
+    ViewModeEnabled: "Chut ! Le chat est en mode lecture seule. 🤫"
+    ChatMessageTooBig: "Impossible d'envoyer ce message, il est trop volumineux."
+    InvalidMessage: "Le message que vous essayez d'envoyer est invalide."
+    NotEnoughRights:
+        - "Nan nan. 😉"
+        - "Vous ne pouvez pas. 😐"
+        - "Vous ne pouvez pas. Vraiment pas. 😐"
+        - "Vous n'avez pas la permission de faire ça, hein ? 😉"
+        - "Arrêtez de prétendre avoir les permissions pour ça. 😉"
+        - "Wooow. Continuez, je suis sûr que vous obtiendrez quelque chose. 😙"
+        - "...Bel essai quand même. 🧐"
+        - "Vous savez vraiment appuyer sur des boutons. Si vous en avez appuyé. 🥱"
+        - "Sésame ne veut pas s'ouvrir. Essayez une autre phrase. 🤔"
+        - "... 😶"
+    MythicData:
+        - "Ces données n'existent pas dans ce monde. Essayez de recharger la page."
+        - "Le donjon a quelques bugs. Essayez d'y entrer à nouveau."
+        - "On raconte des légendes sur ces données... Il paraît qu'il suffit de recharger la page..."
+        - "Sésame bugue. Réessayez."
+    VerificationRequired_Title: "Un instant !"
+    VerificationRequired_OkButtonText: "Vérifier"
+    VerificationRequired_CancelButtonText: "Annuler"
+
+explore:
+    hand-picked: "Sélection de l'équipe"
+    recommended: Recommandé
+    recent-approvals: Récemment créé
+    joined: Communautés rejointes
+mod:
+    op:
+        hide:
+            blog:
+                action: Blog masqué
+                title: "Votre blog a été masqué !"
+            wiki:
+                action: Élément wiki masqué
+                title: "Votre élément wiki a été masqué !"
+            chat:
+                action: Chat masqué
+                title: "Votre chat a été masqué !"
+            profile:
+                action: Profil masqué
+                title: "Votre profil a été masqué !"
+        unhide:
+            blog:
+                action: Blog démasqué
+                title: "Votre blog a été démasqué !"
+            wiki:
+                action: Élément wiki démasqué
+                title: "Votre élément wiki a été démasqué !"
+            chat:
+                action: Chat démasqué
+                title: "Votre chat a été démasqué !"
+            profile:
+                action: Profil démasqué
+                title: "Votre profil a été démasqué !"
+        warn:
+            action: Avertissement envoyé
+            title: "Vous avez reçu un avertissement !"
+        strike:
+            action: Utilisateur réduit au silence
+            title: "Vous avez reçu un strike !"
+        unstrike:
+            action: Utilisateur réactivé
+            title: "Vous n'êtes plus réduit au silence !"
+        ban:
+            action: Utilisateur banni
+        unban:
+            action: Utilisateur débanni
+        feature:
+            action: Blog mis en avant
+        unfeature:
+            action: Blog retiré de la mise en avant
+        copyright:
+            action: Atteinte au droit d'auteur
+            title: "Votre contenu a été supprimé pour atteinte au droit d'auteur !"
+        promotion:
+            agent:
+                action: Promotion en agent
+            leader:
+                action: Promotion en leader
+            curator:
+                action: Promotion en curator
+        promoted:
+            agent:
+                action: Agent promu
+            leader:
+                action: Leader promu
+            curator:
+                action: Curator promu
+        titles-change:
+            action: Titres modifiés
+        msg-delete:
+            action: Message supprimé
+    templates:
+        strike:
+            - id: "strike-1"
+              title: "Spam"
+              content: "Votre contenu a été supprimé pour spam. Merci de respecter les règles de la communauté."
+              messageType: 4
+            - id: "strike-2"
+              title: "Contenu inapproprié"
+              content: "Votre contenu a été supprimé pour violation de nos règles concernant les contenus inappropriés."
+              messageType: 4
+            - id: "strike-3"
+              title: "Harcèlement"
+              content: "Votre contenu a été supprimé pour harcèlement ou intimidation envers d'autres membres."
+              messageType: 4
+            - id: "strike-4"
+              title: "Contenu NSFW"
+              content: "Votre contenu a été supprimé car il contient du matériel NSFW ou pour adultes, interdit sur cette plateforme."
+              messageType: 4
+            - id: "strike-5"
+              title: "Désinformation"
+              content: "Votre contenu a été supprimé pour diffusion de désinformation ou de fausses informations."
+              messageType: 4
+        warning:
+            - id: "warn-1"
+              title: "Rappel amical"
+              content: "Petit rappel amical : merci de respecter les règles de notre communauté."
+              messageType: 7
+            - id: "warn-2"
+              title: "Avertissement spam"
+              content: "Merci d'éviter les contenus répétitifs ou promotionnels dans cette communauté."
+              messageType: 7
+            - id: "warn-3"
+              title: "Avertissement de comportement"
+              content: "Votre comportement récent n'était pas conforme à nos standards. Merci de rester respectueux envers les autres membres."
+              messageType: 7
+            - id: "warn-4"
+              title: "Avertissement de contenu"
+              content: "Veuillez vous assurer que votre contenu respecte les règles de la communauté avant de publier."
+              messageType: 7

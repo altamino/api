@@ -12,15 +12,15 @@ from time import time as timestamp
 from fastapi import APIRouter, Request
 from pymongo.errors import DuplicateKeyError
 
-from helpers import coin_ledger, google_play, admin_plus
+from helpers import admin_plus, coin_ledger, google_play
 from helpers.database.mongo import Database
 from helpers.decorators.validauth import validauth_required
 from helpers.fan_access import utcnow
 from helpers.renewals import (
+    AMINO_PLUS_COIN_SALES_ENABLED,
     AMINO_PLUS_PRICE,
     PERIOD,
     renew_amino_plus,
-    AMINO_PLUS_COIN_SALES_ENABLED,
 )
 from helpers.routers.cachable import CachableRoute
 from objects import Base, Errors
@@ -64,6 +64,7 @@ def _play_product(p: dict, lang="en") -> dict:
         "ru": ("месяц", "месяца" if months == 3 else "месяцев"),
         "ar": ("شهر", "أشهر"),
         "en": ("month", "months"),
+        "fr": ("mois", "mois"),
     }.get(lang, ("month", "months"))
     label = f"{months} {units[0 if months == 1 else 1]}"
     return {
@@ -123,6 +124,7 @@ def _coin_sales_unavailable(request: Request, started: float):
         "pt": "A compra de Amino+ por moedas está indisponível.",
         "en": "Amino+ purchases with coins are unavailable.",
         "es": "La compra de Amino+ con monedas no está disponible.",
+        "fr": "L'achat d'Amino+ avec des pièces est indisponible.",
     }
     return Errors.Custom(
         103,

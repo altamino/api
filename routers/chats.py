@@ -46,6 +46,7 @@ from helpers.functions import (
 )
 from helpers.imageTools import image_for_upload
 from helpers.processors.push import PushProcessor
+from helpers.profile_read_fields import CHAT_FIELDS, CHAT_GLOBAL_FIELDS
 from helpers.routers.cachable import CachableRoute
 from helpers.tipping_limiter import check_and_increment_tipping_limit
 from objects import Base, Chat, Errors, Push, User
@@ -1532,14 +1533,20 @@ async def get_chat_messages(
         .limit(size)
         .sort("timestamp", DESCENDING)
     ]
-    from helpers.history_lookup import PageLookup
     import asyncio
+
+    from helpers.history_lookup import PageLookup
+
     author_ids = [m["authorId"] for m in messages]
     reply_ids = []
     for message in messages:
         ext = message.get("extensions")
         reply_id = ext.get("replyMessageId") if isinstance(ext, dict) else None
-        if isinstance(reply_id, str) and len(reply_id) <= 100 and reply_id != message.get("messageId"):
+        if (
+            isinstance(reply_id, str)
+            and len(reply_id) <= 100
+            and reply_id != message.get("messageId")
+        ):
             reply_ids.append(reply_id)
     reply_lookup = await PageLookup.load(table, "messageId", reply_ids)
     reply_authors = []
@@ -1548,8 +1555,13 @@ async def get_chat_messages(
         if reply and isinstance(reply.get("authorId"), str):
             reply_authors.append(reply["authorId"])
     xndc_users, global_user = await asyncio.gather(
-        PageLookup.load(db.get(f"x{ndcId}", "Users"), "id", author_ids + reply_authors),
-        PageLookup.load(db.get(table="Users"), "id", author_ids),
+        PageLookup.load(
+            db.get(f"x{ndcId}", "Users"),
+            "id",
+            author_ids + reply_authors,
+            CHAT_FIELDS,
+        ),
+        PageLookup.load(db.get(table="Users"), "id", author_ids, CHAT_GLOBAL_FIELDS),
     )
     bubble_ids = []
     for uid in set(author_ids):
@@ -1557,7 +1569,12 @@ async def get_chat_messages(
         bubble_id = user.get("chatBubbles", {}).get(chatId) or user.get("bubbleId")
         if bubble_id:
             bubble_ids.append(bubble_id)
-    bubbles_table = await PageLookup.load(db.get(table="ChatBubbles"), "bubbleId", bubble_ids)
+    bubbles_table = await PageLookup.load(
+        db.get(table="ChatBubbles"),
+        "bubbleId",
+        bubble_ids,
+        {"bubbleId": 1, "version": 1},
+    )
     messageList = []
     frame_cache = {}
 
@@ -2033,7 +2050,7 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
         if not profile.get("nickname"):
             profile = await db.get(table="Users").find_one({"id": trigger_uid}) or {}
         lang = data.get("altaminoDiceLanguage")
-        if not isinstance(lang, str) or lang not in ("pt", "es", "en"):
+        if not isinstance(lang, str) or lang not in ("pt", "es", "en", "fr"):
             lang = request.state.lang
         data["content"] = result_message(dice, profile.get("nickname", "User"), lang)
         data["type"] = (
@@ -2140,6 +2157,7 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
             PushProcessor.SendToUsers(
                 notify_targets,
                 Push.ChatMessage(chat_info, message, messageObj["author"], ndcId),
+                ndcId,
             )
         )
 
@@ -3144,13 +3162,26 @@ async def tipped_users(
 
     tipped_user_list = []
     local_rows, global_rows = {}, {}
-    page_ids = list(dict.fromkeys(e["uid"] for e in page if isinstance(e.get("uid"), str) and e["uid"]))
+    page_ids = list(
+        dict.fromkeys(
+            e["uid"] for e in page if isinstance(e.get("uid"), str) and e["uid"]
+        )
+    )
     for offset in range(0, len(page_ids), 128):
-        query = {"id": {"$in": page_ids[offset:offset + 128]}}
+        query = {"id": {"$in": page_ids[offset : offset + 128]}}
         async for user in ndc_users.find(query):
             local_rows.setdefault(user["id"], user)
-        async for user in g_table.find(query, {"id": 1, "tagList": 1, "isPaidSubscriber": 1,
-                                                "isTeamMember": 1, "isVerified": 1, "status": 1}):
+        async for user in g_table.find(
+            query,
+            {
+                "id": 1,
+                "tagList": 1,
+                "isPaidSubscriber": 1,
+                "isTeamMember": 1,
+                "isVerified": 1,
+                "status": 1,
+            },
+        ):
             global_rows.setdefault(user["id"], user)
     for entry in page:
         uid = entry.get("uid")

@@ -128,9 +128,9 @@ async def check_captcha(data):
 
 def render(request, step=1, code="", status=200, handle=""):
     lang = getattr(request.state, "recovery_lang", "")
-    if lang not in ("pt", "en", "es"):
+    if lang not in ("pt", "en", "es", "fr"):
         lang = request.headers.get("accept-language", "en").lower()[:2]
-    if lang not in ("pt", "en", "es"):
+    if lang not in ("pt", "en", "es", "fr"):
         lang = "en"
     words = {
         "pt": [
@@ -193,6 +193,26 @@ def render(request, step=1, code="", status=200, handle=""):
             "Servicio no disponible. Inténtalo otra vez.",
             "Las contraseñas no coinciden.",
         ],
+        "fr": [
+            "Réinitialiser le mot de passe",
+            "E-mail associé au compte",
+            "Envoyer le code",
+            "Choisissez un nouveau mot de passe",
+            "Si le compte existe, vérifiez votre e-mail et vos spams. Le code expire dans 10 minutes.",
+            "Code à 6 chiffres",
+            "Nouveau mot de passe",
+            "Confirmez le mot de passe",
+            "Réinitialiser le mot de passe",
+            "Retour / demander un autre code",
+            "Mot de passe réinitialisé !",
+            "Revenez sur Altamino et connectez-vous avec votre nouveau mot de passe.",
+            "Saisissez un e-mail valide.",
+            "Code invalide, expiré ou déjà utilisé.",
+            "Choisissez un mot de passe de 8 à 128 caractères.",
+            "Trop de tentatives. Veuillez patienter.",
+            "Service indisponible. Réessayez.",
+            "Les mots de passe ne correspondent pas.",
+        ],
     }[lang]
     w = [escape(x) for x in words]
     errors = dict(
@@ -213,11 +233,13 @@ def render(request, step=1, code="", status=200, handle=""):
         "pt": "Reabra a página de recuperação e tente novamente.",
         "en": "Reopen the recovery page and try again.",
         "es": "Vuelve a abrir la página de recuperación e inténtalo otra vez.",
+        "fr": "Rouvrez la page de récupération et réessayez.",
     }[lang]
     errors["invalid_captcha"] = {
         "pt": "CAPTCHA incorreto ou expirado. Digite os números da nova imagem.",
         "en": "Incorrect or expired CAPTCHA. Enter the numbers in the new image.",
         "es": "CAPTCHA incorrecto o caducado. Escribe los números de la nueva imagen.",
+        "fr": "CAPTCHA incorrect ou expiré. Saisissez les chiffres de la nouvelle image.",
     }[lang]
     action = "complete" if step == 2 else "request"
     common += (
@@ -234,15 +256,20 @@ def render(request, step=1, code="", status=200, handle=""):
             "pt": "Verificação de segurança",
             "en": "Security verification",
             "es": "Verificación de seguridad",
+            "fr": "Vérification de sécurité",
         }[lang]
         hint = {
             "pt": "Digite os 6 números da imagem.",
             "en": "Enter the 6 numbers in the image.",
             "es": "Escribe los 6 números de la imagen.",
+            "fr": "Saisissez les 6 chiffres de l'image.",
         }[lang]
-        refresh = {"pt": "Trocar imagem", "en": "New image", "es": "Cambiar imagen"}[
-            lang
-        ]
+        refresh = {
+            "pt": "Trocar imagem",
+            "en": "New image",
+            "es": "Cambiar imagen",
+            "fr": "Nouvelle image",
+        }[lang]
         email = escape(getattr(request.state, "recovery_email", ""), quote=True)
         content = f'<h1>{w[0]}</h1><form method="post" action="/static/reset-password/request">{common}<label>{w[1]}<input id="email" name="email" type="email" autocomplete="email" maxlength="254" value="{email}" required></label><div class="captcha"><label for="captcha">{label}</label><img class="captcha-image" src="data:image/jpeg;base64,{image}" alt="{label}" width="500" height="100"><small>{hint}</small><a href="/static/?lang={lang}">{refresh}</a><input type="hidden" name="captchaToken" value="{ct}"><input id="captcha" name="captcha" type="text" inputmode="numeric" autocomplete="off" maxlength="6" pattern="[0-9]{{6}}" required></div><button type="submit">{w[2]}</button></form>'
     page = Path("/app/templates/change_password.html").read_text(encoding="utf-8")

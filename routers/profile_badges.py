@@ -5,10 +5,10 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Request
 
+from helpers import profile_badges as badges
 from helpers.database.mongo import Database
 from helpers.decorators.validauth import validauth_required
 from helpers.routers.cachable import CachableRoute
-from helpers import profile_badges as badges
 from objects import Base, Errors
 from objects.types import UserRole
 
@@ -89,7 +89,7 @@ async def save_catalog(request: Request):
             or source not in ("official", "event")
             or not isinstance(labels, dict)
             or not labels.get("en")
-            or any(k not in ("pt", "es", "en") for k in labels)
+            or any(k not in ("pt", "es", "en", "fr") for k in labels)
             or any(
                 not isinstance(v, str) or not 1 <= len(v.strip()) <= 80
                 for v in labels.values()
