@@ -11,6 +11,8 @@ adds them up, so community answers fill the community counters and global answer
 import json
 from uuid import uuid4
 
+from helpers.concurrency import gather_map
+
 STORY = 9
 MAX_SCENES = 30
 MAX_SCENES_BYTES = 256 * 1024
@@ -233,29 +235,34 @@ async def ensure_indexes(db):
 
 async def load(db, refs, viewer, Blog):
     """Index rows -> live story posts (status 0) as Blog.Info, in the same order."""
-    out = []
-    for ref in refs:
+    refs = list(refs)
+    skip = object()
+
+    async def one(ref):
         doc = await db.get(f"x{ref['ndcId']}", "Blogs").find_one(
             {"id": ref["blogId"], "blogType": STORY}
         )
         if not doc:  # deleted post: drop its index row
             await db.get(table="StoryIndex").delete_one({"blogId": ref["blogId"]})
-            continue
+            return skip
         if doc.get("status", 0) != 0:
-            continue
-        out.append(await Blog.Info(doc, db, ndcId=ref["ndcId"], trigger_uid=viewer))
-    return out
+            return skip
+        return await Blog.Info(doc, db, ndcId=ref["ndcId"], trigger_uid=viewer)
+
+    return [r for r in await gather_map(one, refs) if r is not skip]
 
 
 async def community_mapping(db, blogs, viewer):
     from objects.communities import Communities
 
-    mapping = {}
-    for ndc in {b.get("ndcId") for b in blogs if b.get("ndcId")}:
+    async def one(ndc):
         community = await db.get(table="Communities").find_one({"id": ndc})
-        if community:
-            mapping[str(ndc)] = await Communities.Info(community, db, viewer)
-    return mapping
+        if not community:
+            return None
+        return str(ndc), await Communities.Info(community, db, viewer)
+
+    results = await gather_map(one, {b.get("ndcId") for b in blogs if b.get("ndcId")})
+    return dict(r for r in results if r)
 
 
 async def global_page(db, query, start, size, viewer, Blog, exclude=None):
@@ -286,8 +293,11 @@ async def community_page(db, ndc, query, start, size, viewer, Blog, exclude=None
         .skip(start)
         .limit(size)
     ]
-    return [await Blog.Info(d, db, ndcId=ndc, trigger_uid=viewer) for d in docs], len(
-        docs
+    return (
+        await gather_map(
+            lambda d: Blog.Info(d, db, ndcId=ndc, trigger_uid=viewer), docs
+        ),
+        len(docs),
     )
 
 

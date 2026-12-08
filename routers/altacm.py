@@ -180,6 +180,7 @@ async def promotions(request: Request, ndcId: int, userId: str):
             )
 
         await ndc_users_table.update_one({"id": userId}, {"$set": {"role": role}})
+        await Communities.invalidate_head_cache(ndcId)
         await _audit(
             db,
             trigger_uid,
@@ -275,7 +276,7 @@ async def create_community(request: Request):
         is_staff = _can_create_community(user)
         agentAminoId = None
 
-        if "agentGlobalLink" in data and data["agentGlobalLink"]:
+        if data.get("agentGlobalLink"):
             if not is_staff:
                 db.close()
                 return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)

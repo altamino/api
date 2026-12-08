@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from re import escape as regex_escape
 from time import time as timestamp
 from uuid import uuid4
@@ -20,6 +20,7 @@ from helpers.community_access import (
 )
 from helpers.community_discovery import resolve_segment
 from helpers.community_discovery import select as discover_communities
+from helpers.concurrency import gather_map
 from helpers.config import Config
 from helpers.constraint_decorator import not_banned
 from helpers.database.models import dttmn
@@ -126,9 +127,10 @@ async def _acm_candidates(request, ndcId, type, q, start, size):
         )
         users = [
             p
-            for p in [
-                await profile(db, ndcId, row["id"], viewer) async for row in cursor
-            ]
+            for p in await gather_map(
+                lambda u: profile(db, ndcId, u, viewer),
+                [row["id"] async for row in cursor],
+            )
             if p
         ]
         return Base.Answer(
@@ -176,9 +178,10 @@ async def _acm_name_search(request, ndcId, q, start, size):
         )
         users = [
             p
-            for p in [
-                await profile(db, ndcId, row["id"], viewer) async for row in cursor
-            ]
+            for p in await gather_map(
+                lambda u: profile(db, ndcId, u, viewer),
+                [row["id"] async for row in cursor],
+            )
             if p
         ]
         return Base.Answer(
@@ -756,6 +759,7 @@ async def leave_community(request: Request, ndcId: int):
             {"id": trigger_uid},
             {"$set": {"role": role, "status": new_status}},
         )
+        await Communities.invalidate_head_cache(ndcId)
 
         return Base.Answer({}, spent_time=timestamp() - t1)
     except Exception as e:
@@ -799,9 +803,10 @@ async def get_community_info(request: Request, ndcId: int = 0):
             )
             ndc_info["influencerList"] = [
                 p
-                for p in [
-                    await profile(db, ndcId, row["id"], uid) async for row in rows
-                ]
+                for p in await gather_map(
+                    lambda u: profile(db, ndcId, u, uid),
+                    [row["id"] async for row in rows],
+                )
                 if p
             ]
 
@@ -3042,7 +3047,7 @@ async def user_active_time(request: Request, ndcId: int = 0):
     if not chunks or not isinstance(chunks, list):
         return Base.Answer({})
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     now_ts = int(now.timestamp())
     today, week = now.strftime("%Y-%m-%d"), _week_key(now)
     db = await Database().init()
@@ -3164,7 +3169,7 @@ async def get_leaderboard(
             ]
             streaks = {r["id"]: r.get("consecutiveDaysOfCheckIns") or 0 for r in users}
         else:
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             field, scope = {
                 1: ("minutesPerDay", {"lastActiveDay": now.strftime("%Y-%m-%d")}),
                 2: ("minutesPerWeek", {"lastActiveWeek": _week_key(now)}),
@@ -3200,7 +3205,7 @@ async def get_leaderboard(
                     minutes = (
                         item.get("minutesPerDay") or 0
                         if item.get("lastActiveDay")
-                        == datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                        == datetime.now(UTC).strftime("%Y-%m-%d")
                         else 0
                     )
                 info["activeTime"] = int(round(float(minutes) * 60))
@@ -4361,6 +4366,7 @@ async def acm_remove_role(request: Request, ndcId: int, targetUid: str):
         )
         if not result.matched_count:
             return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+        await Communities.invalidate_head_cache(ndcId)
         return Base.Answer(spent_time=timestamp() - t1)
     finally:
         db.close()
@@ -4476,6 +4482,7 @@ async def notice_action(request: Request, noticeId: str, action: str, ndcId: int
                     return Errors.NotEnoughRights(
                         timestamp() - t1, lang=request.state.lang
                     )
+                await Communities.invalidate_head_cache(ndcId)
             result = await table.update_one(
                 lock,
                 {
@@ -4707,7 +4714,7 @@ async def global_profiles(
     try:
         users = [
             p
-            for p in [await profile(db, 0, u, viewer) for u in ids]
+            for p in await gather_map(lambda u: profile(db, 0, u, viewer), ids)
             if p and p.get("status", 0) not in (9, 10)
         ]
         return Base.Answer(

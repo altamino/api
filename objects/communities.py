@@ -1,6 +1,6 @@
-from datetime import datetime, timedelta, timezone
+import asyncio
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
-from typing import Union
 
 from helpers.checkins import date_str
 from helpers.database.mongo import Database
@@ -294,11 +294,57 @@ def _mod_field(mods: dict, name: str, field: str, default):
     return default
 
 
+HEADS_CACHE_PREFIX = "community:heads:v1:"
+HEADS_CACHE_TTL = 60
+
+
+def _heads_cache_key(ndc_id) -> str:
+    return f"{HEADS_CACHE_PREFIX}{ndc_id}"
+
+
+async def _invalidate_head_cache(ndc_id) -> None:
+    """Drop the cached leader/agent list for a community after a role change."""
+    from helpers.database.redis import get as get_redis
+
+    try:
+        await get_redis().delete(_heads_cache_key(ndc_id))
+    except Exception:
+        pass
+
+
 async def _get_community_head_list(table, ndcId: int, agent_id: str) -> list:
+    """Active leaders/agents of the community, cached briefly.
+
+    Unbounded ``find`` over every staff document; it is viewer-independent (the
+    profile's ``followingStatus`` is always 0 here) so it is safe to share across
+    requests. Role changes call :func:`invalidate_head_cache`.
+    """
+    from orjson import dumps as _dumps
+    from orjson import loads as _loads
+
+    from helpers.database.redis import get as get_redis
+
+    redis = get_redis()
+    cache_key = _heads_cache_key(ndcId)
+    try:
+        cached = await redis.get(cache_key)
+    except Exception:
+        cached = None
+    if cached:
+        try:
+            return _loads(cached)
+        except Exception:
+            pass
+
     cursor = table.find({"role": {"$in": [UserRole.Agent, UserRole.Leader]}})
     heads = []
     async for u in cursor:
         heads.append(User.OwnNonSensetiveProfile(u, ndcId))
+
+    try:
+        await redis.set(cache_key, _dumps(heads).decode(), ex=HEADS_CACHE_TTL)
+    except Exception:
+        pass
     return heads
 
 
@@ -332,7 +378,7 @@ def _ratio_to_heat(ratio: float, expected: float) -> float:
 
 
 async def _compute_community_heat(table, tz_offset_days: int = 0) -> float:
-    now_local = datetime.now(timezone.utc) + timedelta(days=tz_offset_days)
+    now_local = datetime.now(UTC) + timedelta(days=tz_offset_days)
     recent_days = [
         date_str(now_local - timedelta(days=i)) for i in range(ACTIVITY_WINDOW_DAYS)
     ]
@@ -429,9 +475,10 @@ async def _card_community_heat(table, ndc_id):
     """Share only the numeric heat across API workers, never access decisions."""
     import asyncio
     import math
+
     from helpers.database.redis import get
 
-    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    day = datetime.now(UTC).strftime("%Y-%m-%d")
     key = f"community:heat:card:v1:{day}:{ndc_id}"
 
     def decode(value):
@@ -466,6 +513,11 @@ async def _card_community_heat(table, ndc_id):
 
 class Communities:
     @staticmethod
+    async def invalidate_head_cache(ndc_id) -> None:
+        """Drop the cached leader/agent list after a role change."""
+        await _invalidate_head_cache(ndc_id)
+
+    @staticmethod
     def ModuleInfo(module_data: dict):
         if isinstance(module_data, bool):
             module_data = {"enabled": module_data}
@@ -481,7 +533,7 @@ class Communities:
     async def Info(
         ndcId: int | dict,
         connection=None,
-        trigger_uid: Union[str, None] = None,
+        trigger_uid: str | None = None,
         discovery: dict | None = None,
     ):
         if not connection:
@@ -499,14 +551,16 @@ class Communities:
             community_heat = discovery.get("heat", 0.0)
         else:
             table = connection.get(f"x{ndcId}", "Users")
-            host_xndcId = await table.find_one({"id": data["agent"]})
+            # agent, head list and heat are independent lookups: run them together
+            # instead of one after another (this runs once per community in lists).
+            host_xndcId, community_head_list, community_heat = await asyncio.gather(
+                table.find_one({"id": data["agent"]}),
+                _get_community_head_list(table, ndcId, data["agent"]),
+                _card_community_heat(table, ndcId),
+            )
             agent = (
                 User.OwnNonSensetiveProfile(host_xndcId, ndcId) if host_xndcId else None
             )
-            community_head_list = await _get_community_head_list(
-                table, ndcId, data["agent"]
-            )  # it's work, but idk why app need it, so i will not add it for now
-            community_heat = await _card_community_heat(table, ndcId)
         membershipStatus = 0
         if trigger_uid and (
             trigger_uid == data.get("agent")

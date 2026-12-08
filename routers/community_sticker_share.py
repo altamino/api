@@ -5,6 +5,7 @@ from uuid import uuid4
 from fastapi import Request
 
 from helpers.community_access import is_member, now_iso, page, staff_level
+from helpers.concurrency import gather_map
 from helpers.database.mongo import Database
 from helpers.functions import calculate_page_tokens
 from objects import Base, Errors
@@ -310,14 +311,16 @@ def attach(router):
             start, size = page(start, size, pageToken)
             t = db.get(table="StickerCollections")
             q = request_query(ndcId, status)
-            rows = []
-            async for d in (
-                t.find(q)
-                .sort([("shareRequest.createdTime", -1), ("collectionId", 1)])
-                .skip(start)
-                .limit(size)
-            ):
-                rows.append(await request_dto(db, d, ndcId, uid))
+            docs = [
+                d
+                async for d in (
+                    t.find(q)
+                    .sort([("shareRequest.createdTime", -1), ("collectionId", 1)])
+                    .skip(start)
+                    .limit(size)
+                )
+            ]
+            rows = await gather_map(lambda d: request_dto(db, d, ndcId, uid), docs)
             return Base.Answer(
                 {
                     "shareRequestList": rows,

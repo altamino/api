@@ -1,6 +1,6 @@
 """Server-configured Discover, using native community and chat cards."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid5
 
 from helpers import discover_spotlight as spotlight
@@ -11,6 +11,7 @@ from helpers.community_discovery import (
     select,
 )
 from helpers.community_ranking import META, RANKS, public_filter
+from helpers.concurrency import gather_map
 from helpers.config import Config
 from helpers.functions import calculate_page_tokens, parse_page_token
 from helpers.global_chat_recommendations import _candidates, _eligible_rows
@@ -268,9 +269,7 @@ async def community_page(db, viewer, lang, s, start, size, pageToken, category_i
         rows = {r["id"]: r async for r in table.find(q | {"id": {"$in": ids}})}
         ordered = [rows[i] for i in ids if i in rows]
     elif mode == "new":
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).strftime(
-            "%Y-%m-%dT%H:%M:%SZ"
-        )
+        cutoff = (datetime.now(UTC) - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
         ordered = (
             await table.find(
                 q | {"createdTime": {"$gte": cutoff}, "membersCount": {"$gte": 3}}
@@ -307,9 +306,9 @@ async def community_page(db, viewer, lang, s, start, size, pageToken, category_i
             )
         }
         ordered = [rows[i] for i in ids if i in rows]
-    result = [
-        await Communities.Info(r, db, viewer) for r in ordered[start : start + size]
-    ]
+    result = await gather_map(
+        lambda r: Communities.Info(r, db, viewer), ordered[start : start + size]
+    )
     return {
         "communityList": result,
         "allItemCount": len(ordered),
@@ -398,7 +397,7 @@ async def chat_page(db, viewer, lang, s, start, size, pageToken):
         await access.account(viewer, 0)
     except NativeError:
         return empty(True)
-    cutoff = datetime.now(timezone.utc) - timedelta(seconds=90)
+    cutoff = datetime.now(UTC) - timedelta(seconds=90)
     candidates = await _candidates(db, viewer, cutoff)
     mode = s["mode"]
     # Live modules are global. Published and manually curated chats retain their language scope.

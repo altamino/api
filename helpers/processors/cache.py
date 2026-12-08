@@ -1,4 +1,4 @@
-from typing import Optional, Union, Any
+from typing import Any
 
 from helpers.database.redis import get
 
@@ -13,7 +13,7 @@ class CacheProcessor:
         return prefix + key
 
     @staticmethod
-    def _norm(x: Union[str, bytes, None]) -> str:
+    def _norm(x: str | bytes | None) -> str:
         if x is None:
             return ""
         if isinstance(x, bytes):
@@ -25,7 +25,7 @@ class CacheProcessor:
         key: str,
         value: str | bytes | int,
         prefix: str = "",
-        expiring_after: Optional[int] = None,
+        expiring_after: int | None = None,
     ) -> None:
         if value is None:
             return
@@ -40,7 +40,7 @@ class CacheProcessor:
         key: str,
         value: str | bytes | int | None = None,
         prefix: str = "",
-        expiring_after: Optional[int] = None,
+        expiring_after: int | None = None,
         keep_ttl: bool = False,
         increment: bool = False,
     ) -> None:
@@ -64,7 +64,7 @@ class CacheProcessor:
     async def Get(
         key: str | bytes,
         prefix: str = "",
-    ) -> Optional[Any]:
+    ) -> Any | None:
 
         redis = get()
 
@@ -73,10 +73,23 @@ class CacheProcessor:
         return await redis.get(full_key)
 
     @staticmethod
+    async def GetMany(pairs) -> list:
+        """GET several ``(key, prefix)`` pairs in one round trip.
+
+        Values come back in the same order as ``pairs``; a missing key yields
+        ``None``. Used to fetch the ip flag and the response cache together.
+        """
+        redis = get()
+        async with redis.pipeline(transaction=False) as pipe:
+            for key, prefix in pairs:
+                pipe.get(CacheProcessor._redis_key(key, prefix))
+            return await pipe.execute()
+
+    @staticmethod
     async def Delete(
         key: str,
         prefix: str = "",
-    ) -> Optional[int]:
+    ) -> int | None:
 
         redis = get()
 
@@ -89,7 +102,7 @@ class CacheProcessor:
         key: str,
         member: str,
         prefix: str = "",
-        expiring_after: Optional[int] = None,
+        expiring_after: int | None = None,
     ) -> None:
         """Add member to a redis set; refresh the set TTL if given."""
         redis = get()

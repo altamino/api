@@ -30,6 +30,8 @@ dependencies = [
     "google-auth>=2.35.0",
     "aiohttp",
     "pyotp>=2.10.0",
+    "uvloop>=0.23.0",
+    "httptools>=0.9.0",
 ]
 
 [dependency-groups]

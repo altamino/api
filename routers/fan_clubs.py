@@ -6,6 +6,7 @@ from pymongo import DESCENDING
 
 from helpers import coin_ledger
 from helpers.community_access import is_member, page, paging, profile, staff_level
+from helpers.concurrency import gather_map
 from helpers.database.mongo import Database
 from helpers.decorators.validauth import validauth_required
 from helpers.fan_access import active_subscription, club_enabled, utcnow
@@ -188,9 +189,9 @@ async def my_subscriptions(
             .skip(start)
             .limit(size)
         ]
-        items = [
-            await _fan_club_json(db, r["ndcId"], uid, r["creatorUid"]) for r in rows
-        ]
+        items = await gather_map(
+            lambda r: _fan_club_json(db, r["ndcId"], uid, r["creatorUid"]), rows
+        )
         return Base.Answer(
             {
                 "fanClubList": items,
@@ -266,7 +267,7 @@ async def club_fans(
             }
 
         mine = await subs.find_one({**query, "fanUid": uid})
-        items = [await fan_json(r) for r in rows]
+        items = await gather_map(fan_json, rows)
         return Base.Answer(
             {
                 "fanClubList": items,

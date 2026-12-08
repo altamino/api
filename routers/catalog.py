@@ -25,6 +25,7 @@ from helpers.community_access import (
     profile,
     staff_level,
 )
+from helpers.concurrency import gather_map
 from helpers.database.models import Community, ModelFabric
 from helpers.database.mongo import Database
 from helpers.decorators.strikecheck import strike_check
@@ -1399,7 +1400,7 @@ async def list_requests(
             .skip(start)
             .limit(size)
         ]
-        items = [await _request_json(db, ndcId, r, uid) for r in rows]
+        items = await gather_map(lambda r: _request_json(db, ndcId, r, uid), rows)
         return Base.Answer(
             {
                 "knowledgeBaseRequestList": items,

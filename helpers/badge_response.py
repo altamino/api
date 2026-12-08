@@ -3,6 +3,8 @@
 import json
 import logging
 
+import orjson
+
 from helpers.database.mongo import Database
 from helpers.profile_badges import project_payload
 
@@ -55,6 +57,22 @@ def _is_altteam(user_agent, path):
     return (user_agent or "").startswith(ALTTEAM_AGENT) or "/altteam" in (path or "")
 
 
+def _loads(body):
+    try:
+        return orjson.loads(body)
+    except Exception:
+        return json.loads(body)
+
+
+def _dumps(payload) -> bytes:
+    try:
+        return orjson.dumps(payload, option=orjson.OPT_NON_STR_KEYS)
+    except Exception:
+        return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(
+            "utf8"
+        )
+
+
 async def project_response(
     response, lang="en", path=None, viewer_uid=None, user_agent=None
 ):
@@ -70,7 +88,7 @@ async def project_response(
     if b'"nickname"' not in body or b'"uid"' not in body:
         return response
     try:
-        payload = json.loads(body)
+        payload = _loads(body)
     except (ValueError, UnicodeDecodeError):
         return response
     db = await Database().init()
@@ -86,9 +104,7 @@ async def project_response(
         await project_presence(
             db, payload, viewer_uid, ndc_id or 0, projection=projection
         )
-        response.body = json.dumps(
-            payload, ensure_ascii=False, separators=(",", ":")
-        ).encode("utf8")
+        response.body = _dumps(payload)
         response.headers["content-length"] = str(len(response.body))
     except Exception:
         # Cosmetic projection must not prevent login, feeds, chat or moderation.
@@ -107,9 +123,7 @@ async def project_response(
                     clear(child)
 
         clear(payload)
-        response.body = json.dumps(
-            payload, ensure_ascii=False, separators=(",", ":")
-        ).encode("utf8")
+        response.body = _dumps(payload)
         response.headers["content-length"] = str(len(response.body))
         log.exception("Cosmetic badge projection unavailable")
     finally:

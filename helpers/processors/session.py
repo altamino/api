@@ -19,8 +19,7 @@ class SessionProcessor:
         """Токен без префикса 'sid=' (для индекса по пользователю)."""
         if isinstance(session, bytes):
             session = session.decode()
-        if session.startswith(SessionProcessor.PREFIX):
-            session = session[len(SessionProcessor.PREFIX) :]
+        session = session.removeprefix(SessionProcessor.PREFIX)
         return session
 
     @staticmethod
@@ -32,7 +31,10 @@ class SessionProcessor:
         Key is random string from bunch of symbols
         to prevent session generation.
         """
-        key = token_urlsafe(1663)
+        # 48 random bytes (384-bit) as URL-safe base64 (~64 chars). The old 1663-byte
+        # token (~2.2 KB) rode in the NDCAUTH header and as the Redis key on every
+        # request; the lookup is still one O(1) GET, but the bytes no longer dominate.
+        key = token_urlsafe(48)
         data = dumps(
             {
                 "uid": user_id,

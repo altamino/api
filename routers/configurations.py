@@ -1,6 +1,5 @@
 from json import dumps
 from time import time as timestamp
-from typing import Union
 from uuid import UUID, uuid4, uuid5
 
 from fastapi import APIRouter, Request
@@ -16,6 +15,7 @@ from helpers.community_discovery import (
     select as discover_communities,
 )
 from helpers.community_ranking import public_filter
+from helpers.concurrency import gather_map
 from helpers.config import Config
 from helpers.database.mongo import Database
 from helpers.decorators.validauth import validauth_required
@@ -398,7 +398,7 @@ async def discover_modules(request: Request, language: str | None = None):
 @configurations.get("/g/s/topic/0/feed/community")
 async def feed_community(
     request: Request,
-    moduleId: Union[str, None] = None,
+    moduleId: str | None = None,
     start: int = 0,
     size: int = 25,
     pageToken: str | None = None,
@@ -451,7 +451,7 @@ async def feed_community(
 @configurations.get("/g/s/topic/0/feed/topic")
 async def feed_topic(
     request: Request,
-    moduleId: Union[str, None] = None,
+    moduleId: str | None = None,
     start: int = 0,
     size: int = 15,
     pageToken: str | None = None,
@@ -488,7 +488,9 @@ async def feed_topic(
             .skip(start)
             .limit(size)
         ]
-        communityList = [await Communities.Info(item, db, uid) for item in items]
+        communityList = await gather_map(
+            lambda item: Communities.Info(item, db, uid), items
+        )
 
         return Base.Answer(
             {
@@ -505,7 +507,7 @@ async def feed_topic(
 @configurations.get("/g/s/topic/0/feed/story")
 async def feed_story(
     request: Request,
-    moduleId: Union[str, None] = None,
+    moduleId: str | None = None,
     start: int = 0,
     size: int = 15,
 ):
@@ -566,7 +568,7 @@ def _banner_item(
 @configurations.get("/g/s/topic/0/feed/banner-ads")
 async def banner(
     request: Request,
-    moduleId: Union[str, None] = None,
+    moduleId: str | None = None,
     adUnitId: int = 703920,
     language: str | None = None,
 ):

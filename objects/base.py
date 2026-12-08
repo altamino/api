@@ -1,14 +1,14 @@
 from datetime import UTC, datetime
-from typing import Union
 
-from fastapi.responses import JSONResponse
+import orjson
+from fastapi.responses import Response
 
 
 class Base:
     @staticmethod
     def Answer(
         data: dict = {},
-        spent_time: Union[int, float] = 0.001,
+        spent_time: float = 0.001,
         api_status_code: int = 0,
         api_message="OK",
         html_status_code: int = 200,
@@ -22,9 +22,10 @@ class Base:
         headers = {
             # "NDC-MSG-SIG": SignatureProcessor.Generate(final_data)
         }
-        return JSONResponse(
-            final_data,
+        return Response(
+            orjson.dumps(final_data, option=orjson.OPT_NON_STR_KEYS),
             status_code=html_status_code,
+            media_type="application/json",
             headers=headers,
         )
 

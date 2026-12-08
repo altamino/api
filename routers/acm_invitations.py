@@ -1,15 +1,17 @@
 """Community invitations for the native AltAmino and ACM clients."""
 
-from datetime import datetime, UTC
-from time import time as timestamp
-from secrets import token_urlsafe
-from hashlib import sha256
-from urllib.parse import urlsplit
 import re
+from hashlib import sha256
+from secrets import token_urlsafe
+from time import time as timestamp
+from urllib.parse import urlsplit
+
 from fastapi import APIRouter, Request
 from pymongo.errors import DuplicateKeyError
+
+from helpers.community_access import now_iso, page, profile
+from helpers.concurrency import gather_map
 from helpers.database.mongo import Database
-from helpers.community_access import now_iso, page, is_member, profile
 from helpers.functions import str2b85
 from helpers.routers.cachable import CachableRoute
 from objects import Base, Errors
@@ -210,7 +212,7 @@ async def list_invites(
             .limit(size + 1)
             .to_list(length=size + 1)
         )
-        items = [await dto(db, row, uid) for row in rows[:size]]
+        items = await gather_map(lambda row: dto(db, row, uid), rows[:size])
         return Base.Answer(
             {
                 "communityInvitationList": items,

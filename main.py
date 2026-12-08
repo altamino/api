@@ -8,6 +8,7 @@ import time
 from contextlib import asynccontextmanager
 from urllib.parse import parse_qs
 
+import orjson
 from brotli_asgi import BrotliMiddleware
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -319,11 +320,9 @@ async def acm_default_theme_pack(request, call_next):
         return response
     body = b"".join([chunk async for chunk in response.body_iterator])
     try:
-        import json as _json
-
-        data = _json.loads(body)
+        data = orjson.loads(body)
         if _fill_theme_packs(data):
-            body = _json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+            body = orjson.dumps(data, option=orjson.OPT_NON_STR_KEYS)
     except Exception:
         pass
     headers = {
@@ -341,13 +340,16 @@ async def acm_default_theme_pack(request, call_next):
 
 @app.middleware("http")
 async def log_requests(request, call_next):
-    start = time.perf_counter()
     path = request.scope.get("path", "")
     if _COMMUNITY_PATH.match(path) and ("/g-vote" in path or "/g-comment" in path):
         # global-scope votes/comments sent with a community id (stories in Discover): same post, same pool
         path = _GLOBAL_SEGMENT.sub(lambda m: "/" + m.group(1), path)
         request.scope["path"] = path
         request.scope["raw_path"] = path.encode()
+    # Access log is opt-in (DEBUG): skip the header/UA/session work entirely otherwise.
+    if not log.isEnabledFor(logging.DEBUG):
+        return await call_next(request)
+    start = time.perf_counter()
     ip = (
         request.headers.get("CF-Connecting-IP")
         or request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
@@ -359,7 +361,7 @@ async def log_requests(request, call_next):
         uid = request.state.session.get("uid")
     except Exception:
         uid = None
-    log.info(
+    log.debug(
         "%s | %s %s | %s | %.1fms | uid=%s | cv=%s",
         ip,
         request.method,
@@ -442,7 +444,7 @@ app.include_router(live_detail_router, prefix="/api/v1")
 
 # brotli can break amino libraries, but it's easy to fix
 # either enable support for brotli, or just remove "brotli" from headers
-app.add_middleware(BrotliMiddleware, gzip_fallback=True)
+app.add_middleware(BrotliMiddleware, quality=2, minimum_size=1024, gzip_fallback=True)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],  # dont be like us, configure it, im lazy to do it rn

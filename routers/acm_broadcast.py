@@ -2,21 +2,22 @@
 
 import asyncio
 import logging
-import re
-from datetime import datetime, UTC, timedelta
+from datetime import UTC, datetime
 from time import time as timestamp
 from urllib.parse import urlsplit
 from uuid import uuid4
+
 from fastapi import APIRouter, Request
+from httpx import AsyncClient
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
-from httpx import AsyncClient
 
+from helpers.community_access import now_iso, page
+from helpers.concurrency import gather_map
 from helpers.database.mongo import Database
-from helpers.community_access import page, now_iso
 from helpers.functions import str2b85
-from helpers.routers.cachable import CachableRoute
 from helpers.processors.push import ACCOUNT, PushProcessor
+from helpers.routers.cachable import CachableRoute
 from objects import Base, Errors, User
 from objects.push import Push
 
@@ -293,7 +294,7 @@ async def broadcast_list(
             .to_list(length=size + 1)
         )
         more = len(rows) > size
-        items = [await task_dto(db, row, uid) for row in rows[:size]]
+        items = await gather_map(lambda row: task_dto(db, row, uid), rows[:size])
         return Base.Answer(
             {
                 "pushTaskList": items,

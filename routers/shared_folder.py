@@ -13,6 +13,7 @@ from helpers.community_access import (
     profile,
     staff_level,
 )
+from helpers.concurrency import gather_map
 from helpers.database.mongo import Database
 from helpers.decorators.strikecheck import strike_check
 from helpers.decorators.turtlelimit import TurtleTime, turtlelimiter
@@ -341,7 +342,7 @@ async def list_folders(
             .skip(start)
             .limit(size)
         ]
-        items = [await _folder_json(db, ndcId, r, viewer) for r in rows]
+        items = await gather_map(lambda r: _folder_json(db, ndcId, r, viewer), rows)
         return Base.Answer(
             {
                 "folderList": items,
@@ -593,7 +594,11 @@ async def joined_folders(request: Request, ndcId: int, fileId: str):
             )
         ]
         return Base.Answer(
-            {"folderList": [await _folder_json(db, ndcId, r, viewer) for r in rows]},
+            {
+                "folderList": await gather_map(
+                    lambda r: _folder_json(db, ndcId, r, viewer), rows
+                )
+            },
             spent_time=timestamp() - t1,
         )
     finally:
@@ -636,7 +641,11 @@ async def file_voters(
         if not row:
             return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
         votes = (row.get("votes") or [])[start : start + size]
-        users = [p for p in [await profile(db, ndcId, v, viewer) for v in votes] if p]
+        users = [
+            p
+            for p in await gather_map(lambda v: profile(db, ndcId, v, viewer), votes)
+            if p
+        ]
         return Base.Answer(
             {"userProfileList": users, "allItemCount": len(row.get("votes") or [])},
             spent_time=timestamp() - t1,

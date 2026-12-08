@@ -19,4 +19,4 @@ USER 1000
 
 RUN uv sync
 
-CMD ["uv", "run", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8081"]
+CMD ["sh", "-c", "exec uv run uvicorn main:app --host 0.0.0.0 --port 8081 --workers ${WEB_CONCURRENCY:-4}"]

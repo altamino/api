@@ -1,9 +1,7 @@
 # from re import findall
-from re import findall
-from typing import Callable
+from collections.abc import Callable
 
 from fastapi import Request, Response
-from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from orjson import dumps, loads
 
@@ -66,12 +64,7 @@ class CachableRoute(APIRoute):
             if request.scope["path"].startswith("/api/v1/verification-code/"):
                 return await original_route_handler(request)
 
-            # if ip blocked
-            hashed_ip = get_hashed_ip(request)
-            ip_info = await CacheProcessor.Get(hashed_ip, "ip:")
-            if ip_info:
-                await CacheProcessor.Make(hashed_ip, 5, "ip:", 300)
-                return Errors.IpFrozen()
+            request.state.json_body = {}
 
             # Stateful private streams must authenticate and read current storage.
             path = request.scope["path"]
@@ -98,11 +91,29 @@ class CachableRoute(APIRoute):
                     "/eventlog/profile",
                 )
             )
+            cacheable = (
+                not live
+                and not request.headers.get("NDCAUTH")
+                and request.method in ("GET", "HEAD")
+            )
+
+            # if ip blocked; for cacheable requests the response cache is read in
+            # the same Redis round trip as the ip flag.
+            hashed_ip = get_hashed_ip(request)
+            cache_key = await self.make_key_for_cache(request) if cacheable else None
+            if cacheable:
+                ip_info, cached = await CacheProcessor.GetMany(
+                    ((hashed_ip, "ip:"), (cache_key, "creq:"))
+                )
+            else:
+                ip_info, cached = await CacheProcessor.Get(hashed_ip, "ip:"), None
+            if ip_info:
+                await CacheProcessor.Make(hashed_ip, 5, "ip:", 300)
+                return Errors.IpFrozen()
 
             # Early NoSQL injection guard for json data.
             # The parsed body is kept on the request state so routes can reuse it
             # instead of parsing the payload a second time.
-            request.state.json_body = {}
             if request.method not in ("GET", "HEAD"):
                 body_bytes = await request.body()
                 if body_bytes:
@@ -124,11 +135,7 @@ class CachableRoute(APIRoute):
                             return Errors.InvalidRequest()
                         request.state.json_body = json_body
 
-            if (
-                live
-                or request.headers.get("NDCAUTH")
-                or request.method not in ("GET", "HEAD")
-            ):
+            if not cacheable:
                 valid, error = await RequestProcessor.Validate(request)
                 if not valid:
                     return error
@@ -155,23 +162,15 @@ class CachableRoute(APIRoute):
                 response.headers["cache-control"] = "no-store"
                 return response
 
-            # if request cached
-            key = await self.make_key_for_cache(request)
-            result = await CacheProcessor.Get(key, "creq:")
-            if result:
-                result = loads(result)
-
-                response = JSONResponse(
-                    loads(result["response"]),
-                    result["status_code"],
-                    self.main_headers,
-                    result["media_type"],
-                )
-                return await project_response(
-                    response,
-                    request.headers.get("NDCLANG", "en"),
-                    request.scope.get("path"),
-                    user_agent=request.headers.get("user-agent"),
+            # if request cached: serve the stored (already projected) body as-is.
+            # No second projection, no extra Mongo/Redis and no JSON re-parse per hit.
+            if cached:
+                result = loads(cached)
+                return Response(
+                    content=result["response"],
+                    status_code=result["status_code"],
+                    headers=dict(self.main_headers),
+                    media_type=result["media_type"],
                 )
 
             # validating request
@@ -198,8 +197,9 @@ class CachableRoute(APIRoute):
                 }
             )
 
+            raw_path = request.scope["raw_path"]
             await CacheProcessor.Make(
-                key,
+                cache_key,
                 dumps(
                     {
                         "response": response.body.decode(),
@@ -208,11 +208,7 @@ class CachableRoute(APIRoute):
                     }
                 ),
                 "creq:",
-                (
-                    2
-                    if findall(r"(chat|thread)", request.scope["raw_path"].decode())
-                    else 60
-                ),
+                (2 if (b"chat" in raw_path or b"thread" in raw_path) else 60),
             )
 
             return response

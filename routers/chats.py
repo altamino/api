@@ -28,6 +28,7 @@ from helpers.chat_media_metadata import preview_content, validate_extensions
 from helpers.chat_preferences import parse_thread_ids, recent_rows, set_pin
 from helpers.chat_send_limit import chat_send_limiter
 from helpers.chat_video import cover_image, is_chat_upload, multipart_video, video_info
+from helpers.concurrency import gather_map
 from helpers.config import Config
 from helpers.constraint_decorator import not_banned
 from helpers.database.models import Community, ModelFabric
@@ -620,7 +621,9 @@ async def user_search(
         .limit(size)
         .sort("timestamp", DESCENDING)
     ]
-    threadList = [await Chat.Info(item["id"], db, ndcId=ndcId) for item in chats]
+    threadList = await gather_map(
+        lambda item: Chat.Info(item["id"], db, ndcId=ndcId), chats
+    )
     if len(chats) > 0:
         answer = Base.Answer(
             {
@@ -3497,10 +3500,11 @@ async def leave_chat(
         work = True
 
     if userId != uid:
-        if userId == chat_info["hostId"]:
-            connection.close()
-            return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
-        elif uid not in chat_info.get("cohostsIds", []) and uid != chat_info["hostId"]:
+        if (
+            userId == chat_info["hostId"]
+            or uid not in chat_info.get("cohostsIds", [])
+            and uid != chat_info["hostId"]
+        ):
             connection.close()
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
         else:

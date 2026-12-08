@@ -1,7 +1,6 @@
-from functools import lru_cache
 import asyncio
 import time
-from typing import Union
+from functools import lru_cache
 
 import motor.motor_asyncio
 
@@ -106,6 +105,11 @@ _handle.cache_info = _cached_handle.cache_info
 _handle.cache_clear = _cached_handle.cache_clear
 
 
+def _community_db(name: str) -> bool:
+    """True for a per-community database name like ``x123`` (including ``x0``)."""
+    return len(name) > 1 and name[0] == "x" and name[1:].isdigit()
+
+
 class Database:
     def __init__(self):
         self.__connection = _client()
@@ -114,13 +118,15 @@ class Database:
         self.__connection = _client()
         return self
 
-    def get(
-        self, database: str = Config.MONGODB_MAIN_DB, table: Union[None, str] = None
-    ):
+    def get(self, database: str = Config.MONGODB_MAIN_DB, table: None | str = None):
         if table is None:
             return _handle(self.__connection, database, None)
         collection = _handle(self.__connection, database, table)
-        if table == "Users":
+        if _community_db(database):
+            from helpers.index_maintenance import ensure_community_indexes
+
+            ensure_community_indexes(collection)
+        elif table == "Users":
             from helpers.index_maintenance import ensure_user_index
 
             ensure_user_index(collection)

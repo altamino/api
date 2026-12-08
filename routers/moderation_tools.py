@@ -66,7 +66,9 @@ async def _log_operation(
 async def check_rights(
     db, uid: str, ndcId: int = 0, no_curators: bool = False, only_gods: bool = False
 ) -> tuple[bool, int]:
-    g_user = await db.get(table="Users").find_one({"id": uid})
+    # Only role/status are read, so project them: user docs carry the whole
+    # following/whoFollows arrays and this runs on every staff-rights check.
+    g_user = await db.get(table="Users").find_one({"id": uid}, {"role": 1, "status": 1})
     g_role = g_user.get("role", 0) if g_user else 0
 
     # A banned/disabled/deleted account has no rights anywhere.
@@ -80,7 +82,9 @@ async def check_rights(
     if only_gods:
         return False, 0
 
-    user = await db.get(f"x{ndcId}", table="Users").find_one({"id": uid})
+    user = await db.get(f"x{ndcId}", table="Users").find_one(
+        {"id": uid}, {"role": 1, "status": 1}
+    )
     if user is None:
         return False, 0
     if user.get("status", 0) in (9, 10):

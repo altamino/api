@@ -4,6 +4,8 @@ No cross-request positive caches: bans, revoked entitlements and privacy are rea
 again on the next request. Raw rows never become public response fields.
 """
 
+import asyncio
+
 GLOBAL_FIELDS = {
     field: 1
     for field in (
@@ -73,17 +75,26 @@ class ProfileProjection:
         if not self.ids:
             return self
         query = {"id": {"$in": self.ids}}
-        self.global_users = {
-            row["id"]: row
-            async for row in self.db.get(table="Users").find(query, GLOBAL_FIELDS)
-        }
-        for scope in self.scopes:
-            self.local_rows[scope] = [
+
+        async def global_rows():
+            return {
+                row["id"]: row
+                async for row in self.db.get(table="Users").find(query, GLOBAL_FIELDS)
+            }
+
+        async def local_rows(scope):
+            return scope, [
                 row
                 async for row in self.db.get(f"x{scope}", "Users").find(
                     query, LOCAL_FIELDS
                 )
             ]
+
+        results = await asyncio.gather(
+            global_rows(), *(local_rows(scope) for scope in self.scopes)
+        )
+        self.global_users = results[0]
+        self.local_rows = {scope: rows for scope, rows in results[1:]}
         return self
 
     def local(self, scope, predicate=None):

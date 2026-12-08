@@ -9,6 +9,7 @@ from datetime import timedelta
 from helpers.acm_topics import CATEGORY_IDS
 from helpers.community_ranking import CONFIG, META, RANKS, now_utc, public_filter
 from helpers.community_ranking_signals import grams, labels, normalize, tokens
+from helpers.concurrency import gather_map
 from helpers.config import Config
 from helpers.functions import calculate_page_tokens, parse_page_token
 from objects import Communities
@@ -519,7 +520,7 @@ async def fallback(db, uid, q, query, start, size):
             await table.find(query).sort("id", 1).skip(start).limit(size).to_list(size)
         )
     count = await table.count_documents(query)
-    items = [await Communities.Info(row, db, uid) for row in rows]
+    items = await gather_map(lambda row: Communities.Info(row, db, uid), rows)
     return dict(
         communityList=items,
         allItemCount=count,

@@ -1,5 +1,6 @@
 from functools import wraps
 from time import time as timestamp
+
 from helpers.database.mongo import Database
 from objects.errors import Errors
 
@@ -30,7 +31,7 @@ def strike_check(func):
 
         db = await Database().init()
         table = db.get(f"x{ndcId}", "Users")
-        user = await table.find_one({"id": trigger_uid})
+        user = await table.find_one({"id": trigger_uid}, {"timeout_until": 1})
         db.close()
 
         if user:

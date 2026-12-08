@@ -12,7 +12,7 @@ from helpers.community_access import now_iso
 from helpers.database.mongo import Database
 from helpers.database.redis import get as redis
 from helpers.routers.cachable import CachableRoute
-from objects import Base, Errors
+from objects import Base, Communities, Errors
 from objects.types import UserRole
 
 router = APIRouter(route_class=CachableRoute)
@@ -242,6 +242,7 @@ async def respond(db, request, ndc, row, action):
             if com["agentTransfer"]["noticeId"] != nid or action != "accept":
                 return Errors.InvalidRequest(lang=request.state.lang)
             success = await finish_transfer(db, ndc)
+            await Communities.invalidate_head_cache(ndc)
             return (
                 Base.Answer(spent_time=timestamp() - t)
                 if success
@@ -283,6 +284,7 @@ async def respond(db, request, ndc, row, action):
         if not result.matched_count:
             return Errors.InvalidRequest(lang=request.state.lang)
         success = await finish_transfer(db, ndc)
+        await Communities.invalidate_head_cache(ndc)
         return (
             Base.Answer(spent_time=timestamp() - t)
             if success
@@ -339,6 +341,7 @@ async def transfer_loop():
                     if lease:
                         try:
                             await finish_transfer(db, row["id"])
+                            await Communities.invalidate_head_cache(row["id"])
                         finally:
                             await unlock(lease)
             finally:

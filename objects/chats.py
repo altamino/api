@@ -1,13 +1,15 @@
-from helpers.chat_preferences import is_pinned
-from helpers.chat_media_metadata import public_extensions, preview_content
+import asyncio
 from datetime import UTC, datetime
-from typing import Union
+
+from helpers.chat_media_metadata import preview_content, public_extensions
+from helpers.chat_preferences import is_pinned
 
 # import sys
 # sys.path.append('../')
 from helpers.database.mongo import Database
 from helpers.store import build_chat_bubble_object
 from services.store import StoreService
+
 from .user import User
 
 
@@ -48,7 +50,7 @@ class Chat:
     @staticmethod
     def Member_ShortInfo(
         data: dict,
-        role: Union[int, None] = None,
+        role: int | None = None,
         is_invited: bool = False,
         ndcId: int = 0,
     ):
@@ -315,7 +317,7 @@ class Chat:
         chatId: str | dict,
         connection=None,
         ndcId: int = 0,
-        trigger_uid: Union[str, None] = None,
+        trigger_uid: str | None = None,
         xndc_users=None,
     ):
         if not connection:
@@ -333,20 +335,24 @@ class Chat:
                 None  # because /s/live-layer/public-chats returns error on custom apis
             )
 
-        try:
-            messages = connection.get(f"x{ndcId}", f"_Chat:{chatId}")
-            message = await messages.find_one({"messageId": data["lastMessageId"]})
-            if message is None:
-                message = Chat.BoilerplateMessage
-        except Exception as e:
-            message = Chat.BoilerplateMessage
-            print("Can't get message for chat:", e)
-
-        if xndc_users is not None:
-            host_xndcId = await xndc_users.find_one({"id": data["hostId"]}) or {}
-        else:
+        if xndc_users is None:
             xndc_users = connection.get(f"x{ndcId}", "Users")
-            host_xndcId = await xndc_users.find_one({"id": data["hostId"]}) or {}
+
+        async def _last_message():
+            try:
+                messages = connection.get(f"x{ndcId}", f"_Chat:{chatId}")
+                found = await messages.find_one({"messageId": data["lastMessageId"]})
+                return found if found is not None else Chat.BoilerplateMessage
+            except Exception as e:
+                print("Can't get message for chat:", e)
+                return Chat.BoilerplateMessage
+
+        # last message and host are independent: fetch them together.
+        message, host_xndcId = await asyncio.gather(
+            _last_message(),
+            xndc_users.find_one({"id": data["hostId"]}),
+        )
+        host_xndcId = host_xndcId or {}
 
         if host_xndcId:
             async with await StoreService.create(data["hostId"], ndcId) as svc:
