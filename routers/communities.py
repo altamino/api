@@ -500,7 +500,7 @@ async def search_community_by_amino_id(
 
 # community join
 @communities.post("/x{ndcId}/s/community/join")
-@turtlelimiter(limit=1, period=TurtleTime.minute, tag="jl-community")
+@turtlelimiter(limit=5, period=TurtleTime.minute, tag="jl-community")
 @not_banned()
 async def join_community(request: Request, ndcId: int):
     if not request.state.session.get("validsession"):
@@ -683,7 +683,7 @@ async def _join_community_member(
 
 # community leave
 @communities.post("/x{ndcId}/s/community/leave")
-@turtlelimiter(limit=2, period=TurtleTime.second, tag="jl-community")
+@turtlelimiter(limit=20, period=TurtleTime.minute, tag="jl-community")
 async def leave_community(request: Request, ndcId: int):
     t1 = timestamp()
     if not request.state.session["validsession"]:
@@ -2749,7 +2749,7 @@ async def _set_collection_activation(
 
 @communities.post("/x{ndcId}/s/tipping")
 @communities.post("/g/s/blog/tipping")
-@turtlelimiter(limit=5, period=TurtleTime.minute, tag="tip")
+@turtlelimiter(limit=15, period=TurtleTime.minute, tag="tip")
 @not_banned()
 async def tipping(request: Request, ndcId: int = 0):
     t1 = timestamp()

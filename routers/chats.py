@@ -1276,7 +1276,7 @@ async def if_chat_exists(
 
 @chats.post("/g/s/chat/thread")
 @chats.post("/x{ndcId}/s/chat/thread")
-@turtlelimiter(limit=1, period=TurtleTime.minute, tag="create-chat")
+@turtlelimiter(limit=5, period=TurtleTime.minute, tag="create-chat")
 @strike_check
 @not_banned()
 async def create_chat(request: Request, ndcId: int = 0):
@@ -3367,7 +3367,7 @@ async def invite_to_chat(request: Request, chatId: str, ndcId: int = 0):
 
 @chats.post("/g/s/chat/thread/{chatId}/member/{userId}")
 @chats.post("/x{ndcId}/s/chat/thread/{chatId}/member/{userId}")
-@turtlelimiter(limit=2, period=TurtleTime.second, tag="jl-chat")
+@turtlelimiter(limit=20, period=TurtleTime.minute, tag="jl-chat")
 @not_banned()
 async def join_chat(request: Request, chatId: str, userId: str, ndcId: int = 0):
     t1 = timestamp()
@@ -3453,7 +3453,7 @@ async def join_chat(request: Request, chatId: str, userId: str, ndcId: int = 0):
 
 @chats.delete("/g/s/chat/thread/{chatId}/member/{userId}")
 @chats.delete("/x{ndcId}/s/chat/thread/{chatId}/member/{userId}")
-@turtlelimiter(limit=2, period=TurtleTime.second, tag="jl-chat")
+@turtlelimiter(limit=20, period=TurtleTime.minute, tag="jl-chat")
 @not_banned()
 async def leave_chat(
     request: Request,

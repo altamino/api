@@ -263,7 +263,7 @@ async def _handle(
 @reactions.post("/g/s/chat/thread/{chatId}/message/{messageId}/reaction")
 @reactions.put("/x{ndcId}/s/chat/thread/{chatId}/message/{messageId}/reaction")
 @reactions.put("/g/s/chat/thread/{chatId}/message/{messageId}/reaction")
-@turtlelimiter(limit=20, period=TurtleTime.minute, tag="reaction", reaction_reads=True)
+@turtlelimiter(limit=60, period=TurtleTime.minute, tag="reaction", reaction_reads=True)
 @validauth_required
 async def message_reaction(
     request: Request, chatId: str, messageId: str, ndcId: int = 0
@@ -282,7 +282,7 @@ async def message_reaction(
 @reactions.delete(
     "/g/s/chat/thread/{chatId}/message/{messageId}/reaction/{reactionKey}"
 )
-@turtlelimiter(limit=20, period=TurtleTime.minute, tag="reaction")
+@turtlelimiter(limit=60, period=TurtleTime.minute, tag="reaction")
 @validauth_required
 async def delete_message_reaction(
     request: Request, chatId: str, messageId: str, reactionKey: str, ndcId: int = 0
@@ -298,7 +298,7 @@ async def delete_message_reaction(
 
 @reactions.get("/x{ndcId}/s/chat/thread/{chatId}/message/{messageId}/reaction-users")
 @reactions.get("/g/s/chat/thread/{chatId}/message/{messageId}/reaction-users")
-@turtlelimiter(limit=5, period=TurtleTime.minute, tag="reaction-users")
+@turtlelimiter(limit=20, period=TurtleTime.minute, tag="reaction-users")
 @validauth_required
 async def reaction_users(
     request: Request,
@@ -382,7 +382,7 @@ async def reaction_users(
 @reactions.get("/x{ndcId}/s/blog/{blogId}/reaction")
 @reactions.post("/x{ndcId}/s/blog/{blogId}/reaction")
 @reactions.put("/x{ndcId}/s/blog/{blogId}/reaction")
-@turtlelimiter(limit=20, period=TurtleTime.minute, tag="reaction")
+@turtlelimiter(limit=60, period=TurtleTime.minute, tag="reaction")
 @validauth_required
 async def blog_reaction(request: Request, ndcId: int, blogId: str):
     return await _handle(
@@ -394,7 +394,7 @@ async def blog_reaction(request: Request, ndcId: int, blogId: str):
 
 
 @reactions.delete("/x{ndcId}/s/blog/{blogId}/reaction/{reactionKey}")
-@turtlelimiter(limit=20, period=TurtleTime.minute, tag="reaction")
+@turtlelimiter(limit=60, period=TurtleTime.minute, tag="reaction")
 @validauth_required
 async def delete_blog_reaction(
     request: Request, ndcId: int, blogId: str, reactionKey: str

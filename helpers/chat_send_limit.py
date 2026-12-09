@@ -16,7 +16,7 @@ from helpers.processors.cache import CacheProcessor
 from objects import Errors
 
 MEDIA_BURST = 10
-MEDIA_PER_SECOND = 3
+MEDIA_PER_SECOND = 5
 BUCKET_TTL_SECONDS = 60
 
 # redis TIME in one script keeps the budget atomic across workers
@@ -70,7 +70,7 @@ def photo_request(data):
 
 
 def chat_send_limiter(func):
-    regular = turtlelimiter(limit=3, period=TurtleTime.second, tag="send-message")(func)
+    regular = turtlelimiter(limit=5, period=TurtleTime.second, tag="send-message")(func)
 
     @wraps(func)
     async def wrapper(*args, **kwargs):

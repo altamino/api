@@ -354,6 +354,30 @@ class Chat:
                 host_xndcId["iconFrame"] = await svc.frame_icon(
                     host_xndcId.get("frameId")
                 )
+        else:
+            # The host left (or was removed from) this community, so there is no
+            # local profile. Show their global public profile without a local role,
+            # as messages from departed members do; an empty row crashed GetUserInfo.
+            global_host = await connection.get("x0", "Users").find_one(
+                {"id": data["hostId"]}
+            ) or await connection.get(table="Users").find_one({"id": data["hostId"]})
+            host_xndcId = {
+                "id": data["hostId"],
+                "status": 0,
+                "nickname": "",
+                "createdTime": data.get("createdTime"),
+                "modifiedTime": data.get("createdTime"),
+                "following": [],
+                "whoFollows": [],
+                "allowanceWriteToWall": False,
+                "allowanceWriteToPM": False,
+                "extensions": {},
+                **{
+                    k: v
+                    for k, v in (global_host or {}).items()
+                    if k not in ("role", "_id")
+                },
+            }
 
         membershipStatus = 0
         if trigger_uid in data["memberList"]:

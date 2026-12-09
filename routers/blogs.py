@@ -1214,7 +1214,7 @@ async def post_blog(request: Request, ndcId: int = 0):
 
 @blog_methods.post("/x{ndcId}/s/blog/{blogId}/tipping")
 @blog_methods.post("/g/s/blog/{blogId}/tipping")
-@turtlelimiter(limit=5, period=TurtleTime.minute, tag="tip")
+@turtlelimiter(limit=15, period=TurtleTime.minute, tag="tip")
 @not_banned()
 async def tip_blog(request: Request, blogId: str, ndcId: int = 0):
     t1 = timestamp()
