@@ -17,6 +17,7 @@ from helpers.adminWS import ApiBroadcastType
 from helpers.adminWS import send_ws_message as send_admin_ws
 from helpers.audio import audio_duration, detect_audio
 from helpers.chat_access import (
+    access_fields,
     can_join,
     can_read,
     can_write,
@@ -31,6 +32,7 @@ from helpers.chat_video import cover_image, is_chat_upload, multipart_video, vid
 from helpers.concurrency import gather_map
 from helpers.config import Config
 from helpers.constraint_decorator import not_banned
+from helpers.content_guard import first_reason, guard_answer
 from helpers.database.models import Community, ModelFabric
 from helpers.database.mongo import Database
 from helpers.database.redis import get as get_redis
@@ -142,7 +144,7 @@ async def mark_as_unread(request: Request, chatId: str, ndcId: int = 0):
 @chats.delete("/x{ndcId}/s/chat/thread/leave")
 @chats.delete("/g/s/chat/thread/leave")
 async def leave_many(request: Request, ndcId: int = 0, threadIds: str | None = None):
-    """Batch 'leave chats'. Chats you host are skipped (transfer them first, like the single leave)."""
+    """Batch leave; hosted chats are skipped (transfer them first)."""
     t1 = timestamp()
     uid = _chat_uid(request)
     if not uid:
@@ -185,7 +187,7 @@ async def leave_many(request: Request, ndcId: int = 0, threadIds: str | None = N
 @chats.get("/x{ndcId}/s/user-profile/{uid}/chat-invite-check/{target}")
 @chats.get("/g/s/user-profile/{uid}/chat-invite-check/{target}")
 async def chat_invite_check(request: Request, uid: str, target: str, ndcId: int = 0):
-    """Can `target` be invited to a chat by the caller? No if they blocked each other or closed invites."""
+    """Can `target` be invited? No if either blocked or invites closed."""
     t1 = timestamp()
     me = _chat_uid(request)
     if not me:
@@ -215,7 +217,7 @@ async def chat_invite_check(request: Request, uid: str, target: str, ndcId: int 
 @chats.post("/x{ndcId}/s/chat/thread/{chatId}/transfer-organizer/apply")
 @chats.post("/g/s/chat/thread/{chatId}/transfer-organizer/apply")
 async def claim_organizer(request: Request, chatId: str, ndcId: int = 0):
-    """Claim a chat whose host left or lost the account: a co-host first, else the oldest member."""
+    """Claim a chat whose host is gone: co-host first, else oldest member."""
     t1 = timestamp()
     uid = _chat_uid(request)
     if not uid:
@@ -567,17 +569,9 @@ async def get_live_layer_chats(
 
 
 async def _get_chatting_chat_ids(ndcId: int) -> list[str]:
-    redis = get_redis()
-    pattern = f"x{ndcId}:chat:*:chatting"
-    chat_ids = []
-    async for key in redis.scan_iter(pattern, count=2048):
-        if isinstance(key, bytes):
-            key = key.decode()
-        # key: x{ndcId}:chat:{chatId}:chatting
-        parts = key.split(":")
-        if len(parts) >= 4:
-            chat_ids.append(parts[2])
-    return chat_ids
+    from helpers.presence_index import chatting_chats
+
+    return sorted(await chatting_chats(ndcId))
 
 
 @chats.get("/g/s/live-layer/public-chats")
@@ -593,8 +587,7 @@ async def live_layer_public_chats(
     return await content_detail(request, "public-chats", ndcId, start, size)
 
 
-# chat search
-# /g/s/chat/thread/explore/search?q=Hello&size=25
+# chat search by title
 
 
 @chats.get("/g/s/chat/thread/explore/search")
@@ -753,8 +746,7 @@ async def chat_search(
     return Base.Answer(result, spent_time=timestamp() - t1)
 
 
-# get chat info
-# /g/s/chat/thread/434cd5b4-a984-42c4-8375-46c1c6e0803d
+# get chat info / thread
 
 
 @chats.get("/g/s/chat/thread/{chatId}")
@@ -784,8 +776,7 @@ async def get_chat_info(chatId: str, request: Request, ndcId: int = 0):
     )
 
 
-# vvchat permission precheck
-# [POST] /g/s/chat/thread/{chatId}/vvchat-permission
+# VV chat permission precheck
 @chats.post("/g/s/chat/thread/{chatId}/vvchat-permission")
 @chats.post("/x{ndcId}/s/chat/thread/{chatId}/vvchat-permission")
 async def vvchat_permission(
@@ -896,8 +887,7 @@ async def chat_apply_bubble(
     return Base.Answer(spent_time=timestamp() - t1)
 
 
-# edit chat
-# [POST] /g/s/chat/thread/434cd5b4-a984-42c4-8375-46c1c6e0803d
+# edit a chat
 
 
 @chats.post("/g/s/chat/thread/{chatId}")
@@ -924,6 +914,14 @@ async def edit_chat(chatId: str, request: Request, ndcId: int = 0):
         if not isinstance(ext, dict):
             db.close()
             return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+        reason = first_reason(
+            data.get("content"),
+            data.get("title"),
+            ext.get("announcement"),
+        )
+        if reason is not None:
+            db.close()
+            return guard_answer(reason, timestamp() - t1, request.state.lang)
         bg = ext.get("bm")
         if isinstance(bg, list):
             bg = bg[1] if len(bg) > 1 else None
@@ -933,7 +931,7 @@ async def edit_chat(chatId: str, request: Request, ndcId: int = 0):
             update_chat["description"] = data["content"][:2000]
         if isinstance(data.get("title"), str) and data["title"].strip():
             update_chat["title"] = data["title"][:100]
-        # Only our own media hosts are kept; foreign links are ignored.
+        # only our own media hosts are kept; foreign links are ignored
         if isinstance(data.get("icon"), str) and is_app_link(data["icon"]):
             update_chat["icon"] = data["icon"]
         if isinstance(bg, str) and is_app_link(bg):
@@ -994,8 +992,7 @@ async def edit_chat(chatId: str, request: Request, ndcId: int = 0):
         return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
 
-# set background
-# [POST] /api/v1/g/s/chat/thread/.../member/.../background
+# set chat background
 @chats.post("/g/s/chat/thread/{chatId}/member/{uid}/background")
 @chats.post("/x{ndcId}/s/chat/thread/{chatId}/member/{uid}/background")
 @not_banned()
@@ -1088,8 +1085,7 @@ async def edit_background_chat(
     return Errors.NotEnoughRights()
 
 
-# delete chat
-# [DELETE] /g/s/chat/thread/434cd5b4-a984-42c4-8375-46c1c6e0803d
+# delete a chat
 
 
 @chats.delete("/g/s/chat/thread/{chatId}")
@@ -1217,7 +1213,7 @@ async def if_chat_exists(
             spent_time=timestamp() - t1,
         )
     elif type == "public-disabled":
-        # Public chats hidden by moderators (status 9): staff-only list of the Advanced menu.
+        # moderator-hidden public chats (status 9): staff list only
         size = size if 0 < size < 101 else 25
 
         db = await Database().init()
@@ -1261,8 +1257,7 @@ async def if_chat_exists(
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
 
-# create chat
-# /g/s/chat/thread
+# create a chat
 
 
 @chats.post("/g/s/chat/thread")
@@ -1288,6 +1283,14 @@ async def create_chat(request: Request, ndcId: int = 0):
 
     if chatType == ChatType.PrivateGroup and inviteeUids == []:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+
+    reason = first_reason(
+        data.get("title"),
+        data.get("content"),
+        data.get("initialMessageContent"),
+    )
+    if reason is not None:
+        return guard_answer(reason, timestamp() - t1, request.state.lang)
 
     db = await Database().init()
     if inviteeUids:
@@ -1354,8 +1357,7 @@ async def create_chat(request: Request, ndcId: int = 0):
                 invitedList=inviteeUids,
                 memberList=[trigger_uid],
             )
-    # The creator must have a profile in this community; a chat whose host has no
-    # profile breaks Chat.Info for every member.
+    # host must have a community profile or Chat.Info breaks for members
     creator_profile = await db.get(f"x{ndcId}", "Users").find_one(
         {"id": trigger_uid}, {"_id": 1}
     )
@@ -1432,8 +1434,6 @@ async def create_chat(request: Request, ndcId: int = 0):
             )
         )
 
-    # -----
-
     users = db.get(f"x{ndcId}", "Users")
     g_users = db.get(table="Users")
     row2 = await users.find_one({"id": trigger_uid})
@@ -1492,8 +1492,7 @@ async def create_chat(request: Request, ndcId: int = 0):
     )
 
 
-# get chat history
-# /g/s/chat/thread/434cd5b4-a984-42c4-8375-46c1c6e0803d/message?pagingType=t&size=25
+# get chat message history
 
 
 @chats.get("/g/s/chat/thread/{chatId}/message")
@@ -1505,16 +1504,17 @@ async def get_chat_messages(
 
     size = size if 0 < size < 101 else 25
 
-    # parse page token
     start = parse_page_token(pageToken, 0)
 
     db = await Database().init()
 
-    chat_info = await db.get(f"x{ndcId}", "Chats").find_one({"id": chatId})
+    trigger_uid = request.state.session.get("uid")
+    chat_info = await db.get(f"x{ndcId}", "Chats").find_one(
+        {"id": chatId}, access_fields(trigger_uid)
+    )
     if not chat_info:
         db.close()
         return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
-    trigger_uid = request.state.session.get("uid")
 
     if not can_read(chat_info, trigger_uid):
         db.close()
@@ -1642,8 +1642,7 @@ async def get_chat_messages(
         )
 
 
-# send message
-# /g/s/chat/thread/434cd5b4-a984-42c4-8375-46c1c6e0803d/message
+# send a chat message
 
 CALL_STATE_MESSAGE_TYPES = list(range(52, 61))
 YTV_VALUE = re.compile(r"ytv://[A-Za-z0-9_-]{11}")
@@ -1668,7 +1667,7 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
             and not data.get("mediaUploadValue")
             and isinstance(data.get("mediaValue"), str)
         ):
-            # the app sends YouTube messages as mediaValue = "ytv://<id>" (nothing to upload)
+            # app sends YouTube as mediaValue "ytv://<id>"; nothing to upload
             data["mediaUploadValue"] = data["mediaValue"]
         if data.get("mediaType") == 103 and not YTV_VALUE.fullmatch(
             str(data.get("mediaUploadValue", ""))
@@ -1752,7 +1751,7 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
         db.close()
         return Errors.UserNotJoined(timestamp() - t1, lang=request.state.lang)
 
-    # A blocked pair cannot message each other in a private chat.
+    # a blocked pair cannot message each other in a private chat
     if chat_info.get("chatType") == ChatType.Private:
         from helpers.constraint_decorator import blocked_between
 
@@ -1769,6 +1768,10 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
         if len(data["content"]) > Config.MAX_TEXT_SIZE:
             db.close()
             return Errors.BigMessage(timestamp() - t1, lang=request.state.lang)
+        reason = first_reason(data["content"])
+        if reason is not None:
+            db.close()
+            return guard_answer(reason, timestamp() - t1, request.state.lang)
 
     try:
         extensions = validate_extensions(
@@ -1777,8 +1780,7 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
     except (ValueError, TypeError, AttributeError):
         db.close()
         return Errors.InvalidMessage(timestamp() - t1, lang=request.state.lang)
-    # Owner-configured chat controls. Host/cohosts retain ordinary moderation
-    # privileges; call signalling is not a chat message and is unaffected.
+    # chat-owner controls; host/cohost keep moderation, calls exempt
     if (
         not is_call_state
         and trigger_uid not in staff
@@ -1852,8 +1854,7 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
                 bucket.put_object(Key=cover_key, Body=cover, ContentType="image/jpeg")
                 uploaded_keys.append(cover_key)
                 details["coverImage"] = Config.MEDIA_BASE_URL + cover_key
-            # This is the native ChatMessage.getVideoInfo()/setVideoInfo key.
-            # Never preserve a client-supplied external cover or fake duration.
+            # native videoExtensions key; never trust client cover or duration
             extensions["videoExtensions"] = details
         except Exception:
             for key in uploaded_keys:
@@ -1930,7 +1931,7 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
                 mediaLink = Config.MEDIA_BASE_URL + filename
             elif data["mediaType"] == 110:
                 audio_bytes = b64decode(data["mediaUploadValue"])
-                # Only real audio is stored; the container decides the extension.
+                # store real audio only; the container picks the extension
                 kind = detect_audio(audio_bytes[:16])
                 if kind is None:
                     db.close()
@@ -1969,8 +1970,7 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
     else:
         mediaLink = None
 
-    # link snippet
-    # it's bugged so for now we ignore it
+    # link snippet: bugged, ignore for now
     """
 	if (
 		data.get("extensions", {}).get("linkSnippetList")
@@ -2024,7 +2024,7 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
             data["mediaType"] = 113
             mediaLink = f"ndcsticker://{data['stickerId']}"
         else:
-            # custom sticker: own pack, an owned pack or this community's shared pack
+            # custom sticker: own, owned, or shared community pack
             from routers.personal_stickers import resolve_chat_sticker
 
             sticker = await resolve_chat_sticker(
@@ -2043,8 +2043,7 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
                 spent_time=timestamp() - t1, lang=request.state.lang
             )"""
 
-    # Exact plain-text dice commands only; all native membership, ban, view-only,
-    # fan-access and rate-limit checks above have already passed.
+    # exact plain-text dice commands; native checks already passed
     from helpers.chat_dice import command, result_message
 
     dice = command(data)
@@ -2059,7 +2058,7 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
         data["type"] = (
             200  # Custom info row; legacy clients retain readable fallback content.
         )
-        extensions = {}  # Never allow mentions, reply markup or persona to alter an official result.
+        extensions = {}  # No mentions/reply/persona in official results.
 
     messageId = str(uuid4())
     xndc_users = db.get(f"x{ndcId}", "Users")
@@ -2168,8 +2167,7 @@ async def send_message(request: Request, chatId: str, ndcId: int = 0):
     return answer
 
 
-# get message
-# GET /g/s/chat/thread/434cd5b4-a984-42c4-8375-46c1c6e0803d/message/3c10a84c-c9af-4ab1-84fe-ea0c8d5f2f0f
+# get one chat message
 
 
 @chats.get("/g/s/chat/thread/{chatId}/message/{messageId}")
@@ -2183,7 +2181,7 @@ async def get_message(request: Request, chatId: str, messageId: str, ndcId: int 
 
     db = await Database().init()
     chat_table = db.get(f"x{ndcId}", "Chats")
-    chat_info = await chat_table.find_one({"id": chatId})
+    chat_info = await chat_table.find_one({"id": chatId}, access_fields(trigger_uid))
 
     if not chat_info:
         db.close()
@@ -2238,8 +2236,7 @@ async def get_message(request: Request, chatId: str, messageId: str, ndcId: int 
     return answer
 
 
-# delete message
-# DELETE /g/s/chat/thread/434cd5b4-a984-42c4-8375-46c1c6e0803d/message/3c10a84c-c9af-4ab1-84fe-ea0c8d5f2f0f
+# delete or moderate a chat message
 
 
 @chats.delete("/g/s/chat/thread/{chatId}/message/{messageId}")
@@ -2277,7 +2274,7 @@ async def delete_message(
         if user and user.get("role", 0) in [100, 101, 102, 250, 251, 555]:
             await table.delete_one({"messageId": messageId})
 
-            # todo add it to moderation logs maybe?
+            # todo: add to moderation logs
 
             db.close()
             return Base.Answer(spent_time=timestamp() - t1)
@@ -2295,7 +2292,7 @@ async def delete_message(
         work = True
 
     if work:
-        # Deleted messages keep no attachments or service metadata behind.
+        # deleted messages keep no attachments or service metadata behind
         await table.update_one(
             {"messageId": messageId},
             {
@@ -2352,6 +2349,10 @@ async def edit_message(
 
     if len(data["content"]) > Config.MAX_TEXT_SIZE:
         return Errors.BigMessage(timestamp() - t1, lang=request.state.lang)
+
+    reason = first_reason(data["content"])
+    if reason is not None:
+        return guard_answer(reason, timestamp() - t1, request.state.lang)
 
     db = await Database().init()
     chat = db.get(f"x{ndcId}", "Chats")
@@ -2450,14 +2451,9 @@ async def edit_message(
     return answer
 
 
-# update message
-# POST /g/s/chat/thread/434cd5b4-a984-42c4-8375-46c1c6e0803d/message/3c10a84c-c9af-4ab1-84fe-ea0c8d5f2f0f
+# update a message (reuses send-message logic)
 
-# to reduce complexity it will be in send message later
-# like, "if you have valid message id - sure, we will update message for ya"
-
-# get chat members
-# /g/s/chat/thread/434cd5b4-a984-42c4-8375-46c1c6e0803d/member?type=default&start=0&size=40
+# list chat members
 
 
 @chats.get("/g/s/chat/thread/{chatId}/member")
@@ -2655,8 +2651,7 @@ async def get_chat_members(
     return answer
 
 
-# get cohosts
-# /g/s/chat/thread/434cd5b4-a984-42c4-8375-46c1c6e0803d/co-host&start=0&size=40
+# list co-hosts
 
 
 @chats.get("/g/s/chat/thread/{chatId}/co-host")
@@ -2717,8 +2712,7 @@ async def get_chat_cohosts(
     return answer
 
 
-# set cohosts
-# [POST] /g/s/chat/thread/434cd5b4-a984-42c4-8375-46c1c6e0803d/co-host
+# add co-hosts
 
 
 @chats.post("/g/s/chat/thread/{chatId}/co-host")
@@ -2780,8 +2774,7 @@ async def set_cohosts(request: Request, chatId: str, ndcId: int = 0):
     return answer
 
 
-# remove cohost
-# [delete] /g/s/chat/thread/434cd5b4-a984-42c4-8375-46c1c6e0803d/co-host/010a4dd5-290f-404d-a671-a7048199d83f
+# remove a co-host
 
 
 @chats.delete("/g/s/chat/thread/{chatId}/co-host/{uid}")
@@ -2835,7 +2828,7 @@ async def del_cohosts(request: Request, chatId: str, uid: str, ndcId: int = 0):
     return answer
 
 
-# TODO: We will need to create a system for sending and receiving requests to assume the host role—though it is not yet clear exactly how.
+# TODO: add a host-role request/transfer system
 @chats.post("/g/s/chat/thread/{chatId}/transfer-organizer")
 @chats.post("/x{ndcId}/s/chat/thread/{chatId}/transfer-organizer")
 @not_banned()
@@ -2875,7 +2868,7 @@ async def transfer_host(
             connection.close()
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
-    # The new host has to be somebody who is already in this chat.
+    # the new host has to be somebody who is already in this chat
     new_host = host_candidates[0]
     if new_host not in (chat_info.get("memberList") or []):
         connection.close()
@@ -2933,7 +2926,7 @@ async def tip_chat(request: Request, chatId: str, ndcId: int = 0):
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
-    # Whole coins only: a float/NaN must not slip past the range check.
+    # whole coins only: a float/NaN must not slip past the range check
     if type(raw) is not int or not 1 <= raw <= 500:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     coins = raw
@@ -2971,7 +2964,7 @@ async def tip_chat(request: Request, chatId: str, ndcId: int = 0):
         connection.close()
         return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
-    # Deduct from sender (only if the balance still covers it) and credit chat host
+    # deduct from sender if balance allows, then credit the chat host
     if not await coin_ledger.debit(connection, trigger_uid, coins):
         connection.close()
         return Errors.NotEnoughCoins(timestamp() - t1, lang=request.state.lang)
@@ -2998,7 +2991,7 @@ async def tip_chat(request: Request, chatId: str, ndcId: int = 0):
             title=chat_info.get("title"),
         )
 
-    # Update chat tipInfo leaderboard
+    # update chat tipInfo leaderboard
     tip_info = chat_info.get("tipInfo", {})
     tippers_list = tip_info.get("tippersList", [])
 
@@ -3253,8 +3246,7 @@ async def tipped_users_summary(
     return Base.Answer(result, spent_time=timestamp() - t1)
 
 
-# invite to chat
-# /g/s/chat/thread/9978643e-5fa5-4b0b-82a4-70a5c71e32b1/member/invite
+# invite members to a chat
 
 
 @chats.post("/g/s/chat/thread/{chatId}/member/invite")
@@ -3281,8 +3273,7 @@ async def invite_to_chat(request: Request, chatId: str, ndcId: int = 0):
         connection.close()
         return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
 
-    # Only members may invite, and nobody is invited into a private chat:
-    # a private chat is made for two people, so it has no invite list at all.
+    # only members may invite; private chats have no invite list
     if not may_invite(chat_info, uid):
         connection.close()
         return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
@@ -3291,7 +3282,7 @@ async def invite_to_chat(request: Request, chatId: str, ndcId: int = 0):
     for member in toInvite:
         if member in chat_info["bannedUids"] and uid != chat_info["hostId"]:
             continue
-        # Do not force an invite on someone who blocked the inviter (or vice versa).
+        # don't invite a pair where either blocked the other
         from helpers.constraint_decorator import blocked_between
 
         if await blocked_between(connection, uid, member):
@@ -3357,8 +3348,7 @@ async def invite_to_chat(request: Request, chatId: str, ndcId: int = 0):
     return Base.Answer(spent_time=timestamp() - t1)
 
 
-# join chat
-# /g/s/chat/thread/a8b4942e-58e7-4699-957c-6dde40f2f5e8/member/9b1ef6f0-707c-4bc2-979f-a5650109a6c0
+# join a chat
 
 
 @chats.post("/g/s/chat/thread/{chatId}/member/{userId}")
@@ -3391,7 +3381,7 @@ async def join_chat(request: Request, chatId: str, userId: str, ndcId: int = 0):
         connection.close()
         return Errors.RemovedFromChat(timestamp() - t1, lang=request.state.lang)
 
-    # Open chats need nothing, closed chats need an invitation.
+    # open chats need nothing, closed chats need an invitation
     if not can_join(chat_info, userId):
         connection.close()
         return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
@@ -3444,8 +3434,7 @@ async def join_chat(request: Request, chatId: str, userId: str, ndcId: int = 0):
     return Base.Answer({"membershipStatus": 1}, timestamp() - t1)
 
 
-# leave chat
-# /g/s/chat/thread/a8b4942e-58e7-4699-957c-6dde40f2f5e8/member/9b1ef6f0-707c-4bc2-979f-a5650109a6c0
+# leave a chat or remove a member
 
 
 @chats.delete("/g/s/chat/thread/{chatId}/member/{userId}")
@@ -3475,9 +3464,7 @@ async def leave_chat(
     if not isinstance(chatId, str):
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
-    # The client may send this flag as allowRejoin or allow_rejoin, in the query
-    # string or in the body. Reading only one of them meant a plain kick was
-    # always treated as a ban, so the user could never come back.
+    # accept allowRejoin/allow_rejoin from query or body; else kicks become bans
     if allow_rejoin is not None:
         allowRejoin = allow_rejoin
     body = request.state.json_body
@@ -3510,7 +3497,7 @@ async def leave_chat(
         else:
             work = True
     elif not is_member(chat_info, userId):
-        # Leaving a chat you are not in would post a fake "left" message.
+        # leaving a chat you are not in would post a fake "left" message
         connection.close()
         return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
@@ -3536,7 +3523,7 @@ async def leave_chat(
 
         isBan = {"$push": {"bannedUids": userId}} if ban else {}
         update = {
-            # A leaver keeps no rights, co-host included.
+            # a leaver keeps no rights, co-host included
             "$pull": {"memberList": userId, "cohostsIds": userId},
             "$set": {
                 "lastMessageId": messageId,
@@ -3546,11 +3533,10 @@ async def leave_chat(
         if ban:
             update["$pull"]["invitedList"] = userId
         elif userId == uid:
-            # Voluntary leave: nothing to come back to on its own.
+            # voluntary leave: nothing to come back to on its own
             update["$pull"]["invitedList"] = userId
         else:
-            # Kicked without a ban: leave the account able to rejoin
-            # (non-public chats need an invitation, which this provides).
+            # kicked without a ban: keep an invite so they can rejoin
             update["$addToSet"] = {"invitedList": userId}
         await chat.update_one({"id": chatId}, update | isBan)
 
@@ -3573,8 +3559,7 @@ async def leave_chat(
     return Base.Answer({"membershipStatus": 0}, spent_time=timestamp() - t1)
 
 
-# mark chat as read
-# /g/s/chat/thread/434cd5b4-a984-42c4-8375-46c1c6e0803d/mark-as-read
+# mark a chat as read
 
 
 @chats.post("/g/s/chat/thread/{chatId}/mark-as-read")
@@ -3621,11 +3606,7 @@ async def mark_as_read(request: Request, chatId: str, ndcId: int = 0):
     return Errors.DataNotExist(spent_time=timestamp() - t1, lang=request.state.lang)
 
 
-# toggle things
-# [POST] /g/s/chat/thread/434cd5b4-a984-42c4-8375-46c1c6e0803d/view-only/enable
-# [POST] /g/s/chat/thread/434cd5b4-a984-42c4-8375-46c1c6e0803d/view-only/disable
-# [POST] /g/s/chat/thread/434cd5b4-a984-42c4-8375-46c1c6e0803d/members-can-invite/enable
-# [POST] /g/s/chat/thread/434cd5b4-a984-42c4-8375-46c1c6e0803d/members-can-invite/disable
+# toggle view-only / members-can-invite
 
 
 @chats.post("/g/s/chat/thread/{chatId}/{parameter}/{mode}")

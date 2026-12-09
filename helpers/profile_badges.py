@@ -1,12 +1,8 @@
-"""Global cosmetic profile badges. No role, verification or store entitlement changes.
+"""Global cosmetic badges: no entitlement changes; selections persist after A+ expiry."""
 
-Selections are retained when A+ expires; only their public projection is disabled.
-No catalog item or award is implicitly created for existing users.
-"""
-
-from datetime import UTC, datetime
 import re
 import unicodedata
+from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 
@@ -37,7 +33,7 @@ def plus_active(user, now=None):
 
 
 def _badge_plus(user, now=None):
-    """Custom badges: Amino+, unless the team opened the feature (plus_switch "profile_badge")."""
+    """Custom badges need A+ unless plus_switch "profile_badge" is open."""
     from helpers import plus_switch
 
     return plus_active(user, now) if plus_switch.plus_only("profile_badge") else True
@@ -62,11 +58,7 @@ def media_url(value):
 
 
 def emoji_value(value):
-    """Accept one emoji sequence, including ZWJ families/flags/keycaps.
-
-    Deliberately accepts the emoji grammar rather than ordinary Unicode text. This
-    avoids treating words, arbitrary controls or multiple adjacent emoji as a badge.
-    """
+    """Accept one emoji sequence (ZWJ/flag/keycap), not arbitrary text."""
     if not isinstance(value, str) or not 1 <= len(value) <= 32:
         return False
     if re.fullmatch(r"[0-9#*]\ufe0f?\u20e3", value):
@@ -74,7 +66,7 @@ def emoji_value(value):
     points = [ord(c) for c in value]
     if len(points) == 2 and all(0x1F1E6 <= c <= 0x1F1FF for c in points):
         return True
-    # Emoji tag sequences: black flag followed by tag letters and cancel tag.
+    # emoji tag sequences: black flag + tag letters + cancel tag
     if points[0] == 0x1F3F4 and len(points) >= 3 and points[-1] == 0xE007F:
         return all(0xE0020 <= c <= 0xE007E for c in points[1:-1])
     groups = value.split("\u200d")
@@ -174,7 +166,7 @@ def public_award(item, lang="en"):
 
 
 def effective_badge(user, catalog, grants, lang="en", now=None):
-    """Pure projection; validated snapshots are saved only by select_badge()."""
+    """Pure projection; snapshots saved only by select_badge()."""
     if not user or user.get("status", 0) in (5, 9, 10):
         return None
     selected = user.get("profileBadgeSelection") or {}
@@ -222,7 +214,7 @@ async def ensure_indexes(db):
 
 
 async def project_profiles(db, profiles, lang="en", ndc_id=0, *, projection=None):
-    """Batch global reads for embedded authors; never trust xN.Users for entitlement."""
+    """Batch global reads for authors; never trust xN.Users for entitlement."""
     uids = list({p.get("uid") for p in profiles if isinstance(p.get("uid"), str)})
     if not uids:
         return profiles
@@ -278,18 +270,25 @@ async def project_profiles(db, profiles, lang="en", ndc_id=0, *, projection=None
         }
     users = await validate_selected_stickers(db, users)
     by_uid = {}
-    badge_ids = set()
-    async for grant in db.get(table="UserProfileBadgeGrants").find(
-        {"uid": {"$in": uids}, "revokedAt": None}
+    catalog = {}
+    badge_ids: set[str] = set()
+    # no selection and no last award means effective_badge() is always None
+    if any(
+        user.get("profileBadgeSelection") or user.get("lastAwardedProfileBadgeId")
+        for user in users.values()
     ):
-        by_uid.setdefault(grant["uid"], []).append(grant)
-        badge_ids.add(grant["badgeId"])
-    catalog = {
-        b["badgeId"]: b
-        async for b in db.get(table="ProfileBadgeCatalog").find(
-            {"badgeId": {"$in": list(badge_ids)}, "status": 0}
-        )
-    }
+        async for grant in db.get(table="UserProfileBadgeGrants").find(
+            {"uid": {"$in": uids}, "revokedAt": None}
+        ):
+            by_uid.setdefault(grant["uid"], []).append(grant)
+            badge_ids.add(grant["badgeId"])
+        if badge_ids:
+            catalog = {
+                b["badgeId"]: b
+                async for b in db.get(table="ProfileBadgeCatalog").find(
+                    {"badgeId": {"$in": list(badge_ids)}, "status": 0}
+                )
+            }
     return [
         dict(
             p,
@@ -306,10 +305,7 @@ async def project_profiles(db, profiles, lang="en", ndc_id=0, *, projection=None
 
 
 async def project_payload(db, payload, lang="en", ndc_id=None, *, projection=None):
-    """Enrich a JSON payload in place, including nested message authors and profiles.
-
-    Call before Base.Answer/WS serialization. Does not touch raw account records.
-    """
+    """Enrich a JSON payload in place; call before Base.Answer/WS serialization."""
     profiles = []
 
     def visit(node):
@@ -379,11 +375,7 @@ def sticker_snapshot(collection, sticker_id):
 
 
 async def validate_selected_stickers(db, users):
-    """Revalidate saved cosmetics against current pack/ownership state, in two batched reads.
-
-    Never modify the saved selection; unavailable/deleted/revoked packs fall back
-    at projection time and may become usable again if access is restored.
-    """
+    """Revalidate saved cosmetics against current ownership; never mutate selection."""
     selected = {
         uid: (u.get("profileBadgeSelection") or {}).get("stickerId")
         for uid, u in users.items()
@@ -427,7 +419,7 @@ async def validate_selected_stickers(db, users):
 
 
 async def owned_sticker(db, uid, sticker_id):
-    """A global cosmetic requires owned packs; community sharing alone is insufficient."""
+    """Global cosmetics need owned packs; sharing alone is insufficient."""
     if not isinstance(sticker_id, str) or not 1 <= len(sticker_id) <= 160:
         return None
     collection = await db.get(table="StickerCollections").find_one(

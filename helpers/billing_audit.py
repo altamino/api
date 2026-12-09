@@ -1,22 +1,20 @@
-"""Google Play financial reconciliation; read-only against customer entitlements.
-
-GooglePlayBillingEvents is the audit trail. GooglePlayBillingChecks is the worker state.
-No automatic debit, suspension, refund, or modification of the user's entitlement here.
-"""
+"""Google Play reconciliation; read-only against customer entitlements."""
 
 import asyncio
 import hashlib
 import logging
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
+
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
-from helpers.database.mongo import Database
+
 from helpers import google_play as play
-from helpers.billing_wallet_ops import reverse_void
 from helpers.billing_entitlements import sync_entitlement
+from helpers.billing_wallet_ops import reverse_void
+from helpers.database.mongo import Database
 
 log = logging.getLogger(__name__)
 INTERVAL = 300
@@ -36,7 +34,7 @@ SOURCES = {0: "user", 1: "developer", 2: "google"}
 
 
 def now():
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 def digest(*values):
@@ -234,7 +232,7 @@ async def poll_subscriptions(db):
                 {"id": 1, "aminoPlus": 1, "isPaidSubscriber": 1, "adminPlus": 1},
             )
             plan = (user or {}).get("aminoPlus") or {}
-            # A cancelled renewal is still entitled until its paid period expires.
+            # a cancelled renewal is still entitled until its paid period expires
             entitled = state in (
                 "SUBSCRIPTION_STATE_ACTIVE",
                 "SUBSCRIPTION_STATE_IN_GRACE_PERIOD",
@@ -280,7 +278,7 @@ async def poll_subscriptions(db):
                 },
             )
         except Exception as exc:
-            # Retain known state on API failures, retry in future. Do not log purchase token.
+            # keep state on API failure, retry later; never log the token
             await subs.update_one(
                 {"_id": row["_id"]},
                 {"$set": {"auditCheckedAt": now(), "auditErrorAt": now()}},

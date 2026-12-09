@@ -1,8 +1,4 @@
-"""@ (aminoId) for new accounts: the nickname itself when free, else the nickname plus random digits.
-
-"Júlia Souza" -> "JuliaSouza"; taken -> "JuliaSouza4821". A nickname with no usable latin letters or
-digits (emoji only, other scripts) falls back to the old random generator.
-"""
+"""Generate an @aminoId: nickname if free, else nickname plus random digits, or random if it has no usable latin."""
 
 import re
 import unicodedata

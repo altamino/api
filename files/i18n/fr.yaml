@@ -21,6 +21,8 @@ errors:
     PathWorkingInvalid: "La fonction semble mal fonctionner ou des données manquent. Réessayez plus tard ou contactez les développeurs."
     InvalidMediaContent: "Contenu média invalide. Vérifiez les données envoyées ou réessayez plus tard."
     NSFWContent: "Ce contenu est interdit au téléchargement."
+    UnsafeLink: "Vous essayez d'envoyer un lien non sûr. Veuillez vérifier le texte que vous souhaitez envoyer."
+    CrashText: "Ce texte n'est pas autorisé à être utilisé."
     BigMediaContent: "Le contenu média dépasse 5 Mo."
     NotEnoughCoins: "Vous n'avez pas assez de pièces pour cette transaction."
     AlreadyClaimed: "Désolé, vous ne pouvez plus faire de check-in."

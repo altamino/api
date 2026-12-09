@@ -79,7 +79,7 @@ def is_native_recovery(request, data):
 
 
 async def issue(request, data):
-    # Called only after existing Turnstile gate; never use legacy codes.
+    # called only after existing Turnstile gate; never use legacy codes
     if not Config.ENABLE_EMAIL:
         return Errors.MailError(lang=request.state.lang)
     try:
@@ -125,7 +125,7 @@ async def issue(request, data):
             )
         finally:
             db.close()
-        # Do not bypass separately configured account second factors.
+        # do not bypass separately configured account second factors
         if (
             len(rows) == 1
             and rows[0].get("status", 0) not in (5, 9, 10, 11)

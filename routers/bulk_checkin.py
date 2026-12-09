@@ -50,7 +50,7 @@ async def check_in_all(request: Request):
             return Errors.AccountNotExist(lang=request.state.lang)
         if user.get("status", 0) in (5, 9, 10, 11):
             return Errors.Forbidden(lang=request.state.lang)
-        # Never accept a caller's list of ids/uids. Only active memberships of this account.
+        # never trust caller ids; only this account's active memberships
         ids = list(
             dict.fromkeys(
                 n
@@ -62,10 +62,10 @@ async def check_in_all(request: Request):
             return Errors.CantProcessData(lang=request.state.lang)
         results = []
         coins, reputation, claimed, already, failed, skipped = 0.0, 0, 0, 0, 0, 0
+        coin_attempted = False
         started = monotonic()
         for ndc_id in ids[start:]:
-            # Bound synchronous work. A second tap continues remaining communities without
-            # paying completed ones twice, thanks to the single check-in's atomic date marker.
+            # bound work; retaps continue without double-paying (atomic date marker)
             if len(results) >= 500 or monotonic() - started > 22:
                 break
             try:
@@ -74,11 +74,16 @@ async def check_in_all(request: Request):
                     skipped += 1
                     continue
                 response = await _claim_daily_reward(
-                    request=request, ndcId=ndc_id, skip_member_check=True
+                    request=request,
+                    ndcId=ndc_id,
+                    skip_member_check=True,
+                    claim_coins=not coin_attempted,
+                    include_wallet=False,
                 )
                 data = json.loads(response.body)
                 code = data.get("api:statuscode")
                 if code == 0:
+                    coin_attempted = True
                     reward = float(data.get("claimedCoins", 0))
                     rep = int(data.get("earnedReputationPoint", 0))
                     coins += reward
@@ -99,7 +104,7 @@ async def check_in_all(request: Request):
                     row = await db.get(f"x{ndc_id}", table="Users").find_one(
                         {"id": uid}
                     )
-                    history = build_checkin_history_obj(row or {}, 0)
+                    history = build_checkin_history_obj(row or {})
                     already += 1
                     results.append(
                         {
@@ -113,7 +118,7 @@ async def check_in_all(request: Request):
                     failed += 1
                     results.append({"ndcId": ndc_id, "status": "failed", "code": code})
             except Exception as e:
-                # Route/id and exception type only; no request body, credentials or account details.
+                # log id/exception type only; no body, credentials, or account details
                 log.warning(
                     "Bulk check-in failed in community %s: %s",
                     ndc_id,

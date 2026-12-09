@@ -1,10 +1,4 @@
-"""Invisible profile frame that comes with Amino+.
-
-Wearing any frame makes the app drop the gold Amino+ ring around the avatar, so a frame whose image is fully
-transparent is how a member turns that ring off. Every Amino+ account owns it while the membership lasts
-(no UserStoreItems row is written): it is listed first in "My Profile Frames", can be equipped, and is
-kept out of the store catalog. When a coin membership ends it is taken off the profiles that wear it.
-"""
+"""Invisible profile frame included with Amino+ (turns off the gold ring)."""
 
 from objects.types.store import StoreItemType
 
@@ -33,7 +27,7 @@ def ownership(uid: str) -> dict:
 
 
 async def take_off(db, uid: str) -> None:
-    """Unequip the invisible frame everywhere this account wears it (global + its communities)."""
+    """Unequip the invisible frame globally and in all communities."""
     users = db.get(table="Users")
     row = await users.find_one({"id": uid}, {"communityList": 1}) or {}
     await users.update_one(

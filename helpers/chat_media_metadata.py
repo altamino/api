@@ -1,8 +1,4 @@
-"""Small, validated presentation metadata for ordinary chat attachments.
-
-These flags change presentation only. Media remains on its normal public media
-URL; they never grant access or use the private view-once storage contract.
-"""
+"""Validated presentation metadata for ordinary chat attachments (flags only)."""
 
 import re
 from uuid import UUID
@@ -11,31 +7,16 @@ SPOILER_KEY = "altaminoSpoiler"
 ALBUM_KEY = "altaminoAlbum"
 MAX_ALBUM_SIZE = 10
 
-# --- extensions allow list -------------------------------------------------
-#
-# A message's extensions are stored and sent on to every member of the chat, so
-# a client must not be able to put arbitrary service fields into them
-# (replyMessage, mentionedArray, tippingCoins, linkSnippetList, ...).
-#
-# Fill this in with the keys the server is willing to keep. Every key that is
-# not listed is dropped when a message is stored.
-#
-# Keys the server itself produces or reads today:
-#   altaminoSpoiler, altaminoAlbum, replyMessageId, altaminoPersona,
-#   linkSnippetList, mentionedArray
-#
-# TODO(owner): set the list, then flip ALLOWED_EXTENSION_KEYS to a set.
+# extensions allow list
+# extensions reach every chat member, so drop unknown ones
+# known keys: altaminoSpoiler, altaminoAlbum, replyMessageId,
+# altaminoPersona, linkSnippetList, mentionedArray
+# TODO(owner): set the list, then make this a set
 ALLOWED_EXTENSION_KEYS: set[str] | None = None
 
 
 def filter_extensions(value, message_type, media_type):
-    """Drop the extension keys the server does not accept.
-
-    ALLOWED_EXTENSION_KEYS is still unset, so nothing is dropped yet. Once the
-    allow list is filled in, every unknown key is removed here and the same
-    function is used on the way out, so a stored message can never carry a
-    field the server does not know about.
-    """
+    """Drop extension keys the server does not accept (allow list pending)."""
     if ALLOWED_EXTENSION_KEYS is None:
         return dict(value) if isinstance(value, dict) else {}
     return {k: v for k, v in value.items() if k in ALLOWED_EXTENSION_KEYS}

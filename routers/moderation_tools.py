@@ -30,10 +30,9 @@ MOD_LEVELS = {
     254: 3,
 }
 
-# Minimum moderator level per user-profile operation. As in Amino, curators (level 1) may
-# hide/unhide regular members; anything else on profiles stays with leaders (level 2+).
+# min level per op: curators (1) hide/unhide; leaders (2+) for the rest
 USER_OP_MIN_LEVEL = {18: 1, 19: 1}
-# Warnings and strikes (/notice) are curator tools too; bans stay with leaders.
+# warnings/strikes (/notice): curators; bans: leaders
 NOTICE_MIN_LEVEL = 1
 
 
@@ -66,16 +65,15 @@ async def _log_operation(
 async def check_rights(
     db, uid: str, ndcId: int = 0, no_curators: bool = False, only_gods: bool = False
 ) -> tuple[bool, int]:
-    # Only role/status are read, so project them: user docs carry the whole
-    # following/whoFollows arrays and this runs on every staff-rights check.
+    # project role/status only; docs hold huge arrays and this runs often
     g_user = await db.get(table="Users").find_one({"id": uid}, {"role": 1, "status": 1})
     g_role = g_user.get("role", 0) if g_user else 0
 
-    # A banned/disabled/deleted account has no rights anywhere.
+    # banned/disabled/deleted account has no rights
     if not g_user or g_user.get("status", 0) in (9, 10):
         return False, 0
 
-    # Глобальный админ платформы может всё и в любом сообществе
+    # Глобальный админ может всё в любом сообществе
     if UserRole.is_global_staff(g_role):
         return True, 3
 
@@ -97,8 +95,7 @@ async def check_rights(
     return UserRole.is_privileged_role(role), MOD_LEVELS.get(role, 0)
 
 
-# MODERATION HISTORY
-# f"/x{self.comId}/s/admin/operation?objectId={userId}&objectType=0&pagingType=t&size={size}",
+# moderation history: /x{comId}/s/admin/operation?objectId=...
 @moderation_tools.get("/g/s/admin/operation")
 @moderation_tools.get("/x{ndcId}/s/admin/operation")
 @validauth_required
@@ -140,7 +137,7 @@ async def moderation_history(
         except (ValueError, TypeError, AttributeError):
             db.close()
             return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
-        # ACM sends the selected staff member as operatorUid; history stores authorId.
+        # ACM sends operatorUid; history stores authorId
         query["authorId"] = operatorUid.lower()
 
     history = (
@@ -155,7 +152,7 @@ async def moderation_history(
     history = history[:size]
     author_ids = list(set([h["authorId"] for h in history if "authorId" in h]))
 
-    # Map: objectType -> set of objectIds
+    # objectType -> set of objectIds
     objects_by_type = {}
     for h in history:
         ot = h["objectType"]
@@ -164,7 +161,7 @@ async def moderation_history(
             objects_by_type[ot] = set()
         objects_by_type[ot].add(oid)
 
-    # Bulk fetch users (authors and potentially moderated users)
+    # bulk-fetch authors and moderated users
     user_ids_to_fetch = set(author_ids)
     if 0 in objects_by_type:
         user_ids_to_fetch.update(objects_by_type[0])
@@ -263,8 +260,7 @@ async def ban_user_toggle(request: Request, uid: str, ndcId: int = 0):
     status = 0 if is_unban else 9
 
     if is_unban:
-        # Only a banned (or pending) account may be restored; never resurrect a
-        # deleted/disabled one by writing status 0 over it.
+        # restore only banned/pending; never overwrite deleted/disabled
         current_table = (
             db.get(table="Users") if ndcId == 0 else db.get(f"x{ndcId}", "Users")
         )
@@ -348,8 +344,7 @@ _BAN_TEXT = {
 
 
 async def _remove_banned_member(db, ndcId: int, uid: str, operator: str, reason: str):
-    """Community ban: the community leaves the member's list (they stay status 9 there, so they can't rejoin)
-    and they get a global system notice saying where and why."""
+    """Community ban: removes it from the member's list (status 9 blocks rejoin) + global notice."""
     communities = db.get(table="Communities")
     community = await communities.find_one({"id": ndcId}, {"name": 1, "agent": 1})
     if not community or community.get("agent") == uid:
@@ -455,7 +450,7 @@ async def admin_action(
 
     if table_name == "Users" and operation not in (114, 116):
         badgeColor = "default"
-        # The target's rank is the one held in this community, not in the global scope.
+        # use the target's rank in this community, not global
         _, victimModLevel = await check_rights(db, object_id, ndcId)
         if operation != 207:
             if victimModLevel >= modLevel or modLevel < USER_OP_MIN_LEVEL.get(
@@ -534,7 +529,7 @@ async def admin_action(
             now_ms = int(timestamp() * 1000)
             featured_until = None
             if featuredType == 1:
-                # A non-numeric or absurd duration used to break the whole feed.
+                # reject non-numeric/absurd durations that broke the feed
                 if type(featuredDuration) not in (int, float) or featuredDuration <= 0:
                     db.close()
                     return Errors.InvalidRequest(
@@ -566,7 +561,7 @@ async def admin_action(
                     authorId=request.state.session["uid"],
                 )
             )
-        elif operation == 116:  # remove from featured (posts, wikis, chats, members)
+        elif operation == 116:  # remove from featured
             await table.update_one(
                 {"id": object_id},
                 {"$set": {"featuredType": 0}, "$unset": {"featuredDuration": ""}},

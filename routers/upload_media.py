@@ -36,7 +36,7 @@ _IMAGE_TYPES = {
 upload_media = APIRouter()
 upload_media.route_class = CachableRoute
 
-# Heavy image work runs off the event loop, at most a few at a time.
+# heavy image work runs off the event loop, at most a few at a time
 _image_slots = asyncio.Semaphore(2)
 THEME_MAX_ENTRIES = 500
 THEME_MAX_TOTAL = 50 * 1024 * 1024
@@ -134,8 +134,7 @@ async def upload(request: Request, ndcId: int = 0, target: str = ""):
     t1 = timestamp()
     uid = request.state.session.get("uid")
 
-    # profile music (audio) and the 3.4 theme-pack alias are handled here; the app's signed uploader
-    # always posts /g/s/media/upload, and audio bodies must not be treated as images.
+    # profile music / 3.4 theme-pack alias; audio is not an image
     if target == "community-theme-pack":
         target = "theme"
     if target == "profile-music" or (
@@ -148,17 +147,15 @@ async def upload(request: Request, ndcId: int = 0, target: str = ""):
     if target == "profile-effect":
         return await _upload_effect_art(request, t1)
 
-    # this is getting data
     body = await request.body()
 
-    # Validate the type first so images can use their own (larger) limit.
+    # validate the type first so images can use their own (larger) limit
     file_ext = detect_file_ext(body)
     is_zip = body.startswith(b"PK\x03\x04")
     limit = _upload_body_limit(request, body, target)
     if len(body) > limit:
         return Errors.BigMediaContent(timestamp() - t1, lang=request.state.lang)
 
-    # init s3 class
     s3 = resource(
         service_name=Config.S3_SERVICE_NAME,
         aws_access_key_id=Config.S3_ACCESS_KEY,
@@ -166,18 +163,15 @@ async def upload(request: Request, ndcId: int = 0, target: str = ""):
         endpoint_url=Config.S3_ENDPOINT_URL,
     )
 
-    # validating imagw and getting its type
-    # [note]: its still not safe,
-    # but better and still fast then content-type
+    # sniff the type; safer than content-type, though not bulletproof
     if file_ext is None and not is_zip:
         return Errors.InvalidMediaContent(
             spent_time=timestamp() - t1, lang=request.state.lang
         )
 
     if is_zip:
-        # themes are basically zips
         if target == "theme":
-            # ain't trust anyone! better check if it's leader/agent/astral
+            # only leader/agent/astral may upload themes
             db = await Database().init()
             try:
                 g = db.get(table="Users")
@@ -194,8 +188,7 @@ async def upload(request: Request, ndcId: int = 0, target: str = ""):
             finally:
                 db.close()
 
-            # if its valid zip we can get theme config and revision here
-            # so that way we both checking theme and its config
+            # read the theme config and revision together in one pass
             try:
                 with BytesIO(body) as buffer:
                     with ZipFile(buffer) as zip_ref:
@@ -254,7 +247,6 @@ async def upload(request: Request, ndcId: int = 0, target: str = ""):
             )
 
     else:
-        # generating filename
         filename = (
             Config.S3_IMAGES_FOLDER
             + "".join([choice(ascii_letters + digits) for _ in range(64)])
@@ -270,8 +262,7 @@ async def upload(request: Request, ndcId: int = 0, target: str = ""):
                 spent_time=timestamp() - t1, lang=request.state.lang
             )
 
-    # upload file
-    # a type on every object: iOS refuses to show images served as binary/octet-stream
+    # set a type on every object; iOS refuses octet-stream images
     content_type = (
         "application/zip"
         if is_zip
@@ -289,7 +280,7 @@ async def upload(request: Request, ndcId: int = 0, target: str = ""):
 
 
 async def _upload_video(request, target, t1):
-    """video.mp4 (+ cover.jpg) -> {mediaValue, media}; story scenes use the interactive-video type."""
+    """video.mp4 (+ cover.jpg) -> {mediaValue, media}; stories use type 123."""
     try:
         video, cover = await media_video.parts(request)
         details = video_info(video)
@@ -349,7 +340,7 @@ EFFECT_ART_MAX = 6 * 1024 * 1024
 
 
 async def _upload_effect_art(request, t1):
-    """Store profile effect art (AltTeam, global staff): animated WebP/GIF (or a PNG preview), stored byte for byte."""
+    """Store effect art (global staff): WebP/GIF or PNG, stored byte for byte."""
     uid = request.state.session.get("uid")
     db = await Database().init()
     try:
@@ -384,7 +375,7 @@ async def _upload_effect_art(request, t1):
 @upload_media.post("/x{ndcId}/s/screenshot/upload")
 @upload_media.post("/g/s/screenshot/upload")
 async def screenshot_upload(request: Request, ndcId: int = 0):
-    """Screening-room thumbnails: not kept (the app retries on a timer and only logs a failure)."""
+    """Screening-room thumbnails: discarded (the app retries and only logs a failure)."""
     t1 = timestamp()
     await request.body()
     return Base.Answer(spent_time=timestamp() - t1)

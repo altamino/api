@@ -1,8 +1,4 @@
-"""Community moods: a system emoji ("e/<hex of its UTF-8>", drawn by the app) or a sticker from a pack the member
-may use: bought in the store or their own custom pack (same rule as sticker profile badges). Amino's built-in
-mood stickers are gone from the app. A sticker mood keeps a copy of the sticker (ids + images) so profiles can
-show it without another lookup.
-"""
+"""Community moods: a system emoji or a sticker the member may use; a sticker mood stores a copy of the sticker."""
 
 from helpers.profile_badges import media_url, ownership_active
 from objects.user import MOOD_STICKER

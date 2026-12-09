@@ -154,8 +154,7 @@ async def ref(db, d, n, viewer, include=True):
     from routers.communities import _shape_collection
 
     out = await _shape_collection(db, d, n, include, reader_uid=viewer)
-    # Native isShared() recognizes role 254 only on the projected pack author.
-    # Creator identity/permissions remain the original creator in storage.
+    # isShared() needs role 254; storage keeps the real creator
     if d.get("isShared") and d.get("ndcId") == n and out.get("author"):
         out["author"] = {**out["author"], "role": 254}
     out.pop("shareRequest", None)

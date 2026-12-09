@@ -1,8 +1,4 @@
-"""Stories (blogType 9): post/edit, the story players' feeds and the global story lists.
-
-Registered before the blogs/configurations routers: story requests are handled here, everything else on the
-same paths is passed to the original handlers unchanged.
-"""
+"""Stories (blogType 9): post/edit, player feeds and global lists; registered before blogs so others fall through."""
 
 from datetime import UTC, datetime
 from time import time as timestamp
@@ -44,7 +40,7 @@ def _answer(blogs, raw, start, size, t1, mapping=None):
 
 def _style(extensions):
     style = (extensions or {}).get("style") or {}
-    # Only our own media hosts are kept; foreign links are dropped.
+    # only our own media hosts are kept; foreign links are dropped
     out = {}
     if isinstance(style.get("backgroundColor"), str):
         out["backgroundColor"] = style["backgroundColor"]
@@ -58,7 +54,7 @@ def _style(extensions):
     return out
 
 
-# ---------------------------------------------------------------- post / edit
+# post / edit
 
 
 @stories_router.post("/g/s/blog")
@@ -223,7 +219,7 @@ async def uneditable_widgets(request: Request, blogId: str, ndcId: int = 0):
     return Base.Answer({"uneditableWidgetList": [], "sceneList": []})
 
 
-# ---------------------------------------------------------------- feeds
+# feeds
 
 
 @stories_router.get("/x{ndcId}/s/feed/story")
@@ -237,7 +233,7 @@ async def community_story_feed(
     start: int = 0,
     size: int = 15,
 ):
-    """The community story player: the community's stories, or one member's (user-player), newest first."""
+    """The community story player: the community's or one member's stories, newest first."""
     t1 = timestamp()
     size = _size(size)
     start = parse_page_token(pageToken, start)
@@ -273,7 +269,7 @@ async def global_story_feed(
     size: int = 15,
     moduleId: str | None = None,
 ):
-    """Discover: stories published to global, newest first (topics aren't separate yet: all show the same)."""
+    """Discover: stories published to global, newest first; topics all show the same."""
     t1 = timestamp()
     size = _size(size)
     start = parse_page_token(pageToken, start)
@@ -311,7 +307,7 @@ async def global_blog_list(
     start: int = 0,
     size: int = 25,
 ):
-    """Global profile story lists (blogType=9): a member's stories (type=user) or the ones they liked (user-liked)."""
+    """Global profile story lists (blogType=9): a member's stories or the ones they liked."""
     if blogType != stories.STORY:
         from routers.blogs import get_blogs
 
@@ -353,7 +349,7 @@ async def story_templates(request: Request, ndcId: int = 0):
     return Base.Answer({"templateList": []})
 
 
-# ---------------------------------------------------------------- scene polls / compose check
+# scene polls / compose check
 
 
 @stories_router.post("/x{ndcId}/s/scene/{sceneId}/poll/option/{optionId}/vote")
@@ -392,7 +388,7 @@ async def global_compose_check(
     objectType: str | None = None,
     objectSubtype: str | None = None,
 ):
-    """Starting a post from the global side (the story "+" in Discover); the community is picked afterwards."""
+    """Starting a post from the global side (the story "+" in Discover); community picked after."""
     if objectType != "blog":
         from routers.mock import compose_eligible_check_mock
 

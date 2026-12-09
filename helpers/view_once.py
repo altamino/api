@@ -5,18 +5,17 @@ import binascii
 import hashlib
 import re
 import secrets
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
-from datetime import datetime, timedelta, timezone
 
-from pymongo import ReturnDocument
 from PIL import Image
+from pymongo import ReturnDocument
 
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 MAX_VIDEO_BYTES = 6 * 1024 * 1024
 MAX_CAPTION_CHARS = 2000
 METADATA_VERSION = 2
-# A full-length caption can occupy four UTF-8 bytes per character, in addition
-# to the bounded base64 media and the small request envelope.
+# a caption can take 4 bytes per char on top of bounded base64 media
 MAX_JSON_BYTES = MAX_VIDEO_BYTES * 4 // 3 + MAX_CAPTION_CHARS * 4 + 8192
 RETENTION_SECONDS = 48 * 60 * 60
 LEASE_SECONDS = 180
@@ -24,7 +23,7 @@ COLLECTION = "PrivateViewOnce"
 
 
 def now():
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 def decode_metadata(data):
@@ -112,12 +111,12 @@ def decode_media(data):
 
 
 def session_fingerprint(request):
-    # The token itself is never persisted in a view-once record or returned in a URL.
+    # the token is never persisted in a record or returned in a URL
     return hashlib.sha256(request.headers.get("NDCAUTH", "").encode()).hexdigest()
 
 
 async def indexes(table):
-    # TTL removes bytes and metadata together: they are in this one private Mongo document.
+    # TTL drops bytes and metadata together (one private Mongo document)
     await table.create_index("expiresAt", expireAfterSeconds=0)
     await table.create_index(
         [("ndcId", 1), ("sender", 1), ("threadId", 1), ("clientRefId", 1)], unique=True
@@ -125,7 +124,7 @@ async def indexes(table):
 
 
 async def expire(table):
-    # Enforce access expiry in every query as well; Mongo's TTL monitor is asynchronous.
+    # enforce expiry in every query too; Mongo's TTL monitor is async
     await table.delete_many({"expiresAt": {"$lte": now()}})
 
 
@@ -146,7 +145,7 @@ def public_state(row, uid):
 
 
 def active_query():
-    # Missing expiry means unopened/pending; legacy dated records keep their TTL.
+    # missing expiry means unopened/pending; legacy dated records keep their TTL
     return {"$or": [{"expiresAt": {"$exists": False}}, {"expiresAt": {"$gt": now()}}]}
 
 
@@ -156,7 +155,7 @@ def expired(row):
 
 
 async def sender_preview(table, identifier, uid):
-    # Authorization is checked by the route. No recipient claim or receipt is written.
+    # the route checks auth; no recipient claim or receipt is written
     return await table.find_one(
         dict(
             active_query(),
@@ -194,7 +193,7 @@ async def claim(table, identifier, uid, session_hash):
         and "expiresAt" not in row
         and set(row["recipients"]).issubset(row.get("openedBy", []))
     ):
-        # Keep bytes briefly for existing video leases, then Mongo TTL deletes them.
+        # keep bytes briefly for video leases; Mongo TTL deletes them
         await table.update_one(
             {
                 "_id": identifier,

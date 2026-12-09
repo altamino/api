@@ -1,6 +1,4 @@
-"""Amino+ switches: each A+ feature can be locked to Amino+ or opened to everyone by the team (AltTeam / admin
-route), at once, without an app update. Stored in global PlusFeatures {key, plusOnly}; read through a short cache
-shared by sync and async callers (reloaded in the background every few seconds, at most)."""
+"""Amino+ feature switches: each can be locked to A+ or opened to all."""
 
 import asyncio
 import time
@@ -157,7 +155,7 @@ def default(key):
 
 
 def plus_only(key: str) -> bool:
-    """True when the feature is locked to Amino+ (cached; refreshes itself in the background)."""
+    """True when the feature is locked to Amino+ (cached, auto-refreshing)."""
     _kick()
     value = _cache.get(key)
     return default(key) if value is None else value

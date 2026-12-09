@@ -1,15 +1,12 @@
-"""Video uploads through /media/upload (story scenes, post videos): the app sends video.mp4 + cover.jpg as multipart.
+"""Video uploads via /media/upload (video.mp4 + cover.jpg), parsed in RAM."""
 
-Parsed in RAM with the same bounds and MP4/cover checks as native chat videos; no temporary files.
-"""
-
+import hashlib
+import re
+from datetime import UTC, datetime
 from email import policy
 from email.parser import BytesParser
-import re
-import hashlib
 
 from helpers.chat_video import MAX_COVER_BYTES, MAX_VIDEO_BYTES
-from datetime import datetime, timezone
 
 MAX_UPLOAD_BYTES = MAX_VIDEO_BYTES + MAX_COVER_BYTES + 16384
 UPLOAD_PATH = re.compile(
@@ -32,7 +29,7 @@ def declared_size_ok(request):
 
 
 async def parts(request):
-    """-> (video bytes, cover bytes | None). The video is the part holding an MP4, the cover the one holding an image."""
+    """-> (video bytes, cover | None); video holds MP4 ftyp, cover is an image."""
     content_type = request.headers.get("content-type", "")
     if "\r" in content_type or "\n" in content_type or len(content_type) > 256:
         raise ValueError("content type")
@@ -83,7 +80,7 @@ async def parts(request):
 
 
 async def remember(db, uid, url, details):
-    """A server-created receipt permits the native upload-then-message flow without trusting URLs/metadata."""
+    """Server receipt allows upload-then-message without trusting URLs/metadata."""
     await db.get(table="VideoUploads").update_one(
         {"_id": hashlib.sha256(url.encode()).hexdigest(), "uid": uid},
         {
@@ -91,7 +88,7 @@ async def remember(db, uid, url, details):
                 "url": url,
                 "uid": uid,
                 "details": details,
-                "createdAt": datetime.now(timezone.utc),
+                "createdAt": datetime.now(UTC),
             }
         },
         upsert=True,

@@ -1,13 +1,4 @@
-"""Idempotent MongoDB index migration for the 2026-12 performance work.
-
-Run this manually after deploying the matching code; it is safe to re-run.
-Only plain (non-unique, non-sparse, non-partial) indexes are created, and any
-collection that already has an equivalent index is skipped.
-
-Usage:
-    python -m scripts.migrations.ensure_perf_indexes            # create
-    python -m scripts.migrations.ensure_perf_indexes --dry-run  # plan only
-"""
+"""Idempotent Mongo index migration for the 2026-12 performance work; safe to re-run, skips equivalent indexes."""
 
 import argparse
 import asyncio
@@ -16,7 +7,7 @@ import re
 
 from helpers.database.mongo import Database
 
-# Per-community indexes (databases named x<number>, including x0).
+# per-community indexes (databases named x<number>, including x0)
 INDEXES = {
     "Users": [
         ("perf_following_v1", [("following", 1)]),
@@ -44,7 +35,7 @@ INDEXES = {
     ],
 }
 
-# Global database indexes.
+# global database indexes
 GLOBAL_INDEXES = {
     "CoinHistory": [
         ("perf_wallet_uid_seq_v1", [("uid", 1), ("seq", -1)]),
@@ -73,7 +64,7 @@ async def migrate_collection(collection, name, keys, dry_run, sleep, report):
         report["already_covered"] += 1
         return
     if name in existing:
-        # Never replace an index under a different definition.
+        # never replace an index under a different definition
         report["failed"].append([collection.database.name, collection.name, name])
         return
     if dry_run:

@@ -27,26 +27,26 @@ class OnlineStatus:
 
 
 class UserRole:
-    # --- Base and Local Community Roles ---
+    # base and local community roles
     User: int = 0
     Leader: int = 100
     Curator: int = 101
     Agent: int = 102  # Community creator/owner
 
-    # --- Global Platform Roles (AltAmino Staff) ---
+    # global platform roles (altamino staff)
     AltAminoMod: int = 200  # Global moderator
     AltAminoAdmin: int = 201  # Global administrator
 
-    # --- System and Service Accounts ---
+    # system and service accounts
     Feed: int = 253  # News feed / Notification bot
-    System: int = 254  # System account for automated actions
+    System: int = 254  # Automated actions account
 
-    # --- Superusers / Developers ---
+    # superusers / developers
     AltAminoStaff: int = 555  # Platform staff
 
-    # --- Permission Groups ---
+    # permission groups
 
-    # Accounts with global administrative privileges across the platform
+    # global administrative accounts
     GODS: list[int] = [
         AltAminoMod,
         AltAminoAdmin,
@@ -57,53 +57,38 @@ class UserRole:
         251,
     ]
 
-    # Local administration (Community management)
+    # community management
     LOCALSTAFF: list[int] = [Curator, Leader, Agent]
 
-    # Regular roles that can be assigned within individual communities
+    # roles assignable within communities
     ALLOWED_ROLES: list[int] = [User] + LOCALSTAFF + GODS
 
     @classmethod
     def is_valid_role(cls, role: int) -> bool:
-        """
-        Verify if the given role ID exists within the allowed platform roles.
-
-        ``type(role) is int`` matters: ``True`` equals ``0`` and ``555.0`` equals
-        ``555`` in Python, so without it a JSON ``false`` or ``555.0`` would pass
-        and be stored as a role.
-        """
+        """True if role is allowed; ``type(role) is int`` matters, as True == 0 and 555.0 == 555 would otherwise be stored."""
         return type(role) is int and role in cls.ALLOWED_ROLES
 
     @classmethod
     def is_privileged_role(cls, role: int) -> bool:
-        """
-        Check if the user has any elevated privileges (Global Staff or Local Staff).
-        """
+        """True if role is global or local staff."""
         return role in cls.GODS + cls.LOCALSTAFF
 
     @classmethod
     def is_local_staff(cls, role: int) -> bool:
-        """
-        Check if the user is a local community staff (Leader or Agent or Curator).
-        """
+        """True for local staff roles."""
         return role in cls.LOCALSTAFF
 
     @classmethod
     def is_local_admin(cls, role: int) -> bool:
-        """
-        Check if the user is a local community administrator (Leader or Agent).
-        """
+        """True for a local community administrator (Leader or Agent)."""
         return role in (cls.Leader, cls.Agent)
 
     @classmethod
     def is_global_staff(cls, role: int) -> bool:
-        """
-        Check if the user has platform-wide management permissions.
-        """
+        """True for global staff roles."""
         return role in cls.GODS
 
-    # Rank among global roles for "may X act on Y" checks. Service roles
-    # (250/251/253/254) deliberately have no rank.
+    # rank for "may X act on Y" checks; service roles (250/251/253/254) have none
     STAFF_RANK = {AltAminoMod: 1, AltAminoAdmin: 2, AltAminoStaff: 3}
 
     @classmethod

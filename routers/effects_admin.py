@@ -1,12 +1,4 @@
-"""AltTeam store screen: profile effects sold in the store (global staff only).
-
-GET  /g/s/altteam/altstore/profile-effect                 -> {"profileEffectList": [...]} (with soldCount)
-POST /g/s/altteam/altstore/profile-effect                 {name: {pt, es, en}, url, previewUrl?, price, status?, effectId?}
-POST /g/s/altteam/altstore/profile-effect/{effectId}/edit {name?, url?, previewUrl?, price?, status?, order?}
-POST /g/s/altteam/altstore/profile-effect/reorder         {ids: [...]}
-The animation is uploaded first with /g/s/media/upload/target/profile-effect (kept as is, not recompressed).
-There is no delete: hide it (status 1); members who bought an effect keep it.
-"""
+"""AltTeam profile-effects store (global staff only); no delete: hide with status 1 instead."""
 
 from time import time as timestamp
 

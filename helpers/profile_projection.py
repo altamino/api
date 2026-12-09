@@ -1,8 +1,4 @@
-"""Fresh, bounded-to-one-response source rows shared by cosmetic projections.
-
-No cross-request positive caches: bans, revoked entitlements and privacy are read
-again on the next request. Raw rows never become public response fields.
-"""
+"""Fresh single-response source rows for cosmetic projections; no caching."""
 
 import asyncio
 
@@ -69,7 +65,7 @@ class ProfileProjection:
 
         walk(payload)
         self.ids = list({node["uid"] for node, _ in self.nodes})
-        self.scopes = {0, ndc_id} | {scope for _, scope in self.nodes}
+        self.scopes = {0} | {scope for _, scope in self.nodes}
 
     async def load(self):
         if not self.ids:
@@ -98,7 +94,7 @@ class ProfileProjection:
         return self
 
     def local(self, scope, predicate=None):
-        # Filter before indexing by id, preserving legacy duplicate-row behavior.
+        # filter before indexing by id; preserves legacy duplicate rows
         return {
             row["id"]: row
             for row in self.local_rows.get(scope, [])

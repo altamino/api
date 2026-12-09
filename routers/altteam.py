@@ -67,11 +67,11 @@ async def _audit(
             )
         )
     except Exception:
-        # The journal must never break the action itself.
+        # the journal must never break the action itself
         pass
 
 
-# ------------------------------------------------------------------ staff helpers shared with admin modules
+# staff helpers shared with admin modules
 
 COIN_ROLES = (UserRole.AltAminoAdmin, UserRole.AltAminoStaff)
 MAX_COIN_CHANGE = 100000
@@ -83,7 +83,7 @@ def _now():
 
 
 def _json(doc):
-    """Badge rows keep datetime values; answer them as ISO text."""
+    """Answer badge rows' datetime values as ISO text."""
     return {
         k: (v.strftime("%Y-%m-%dT%H:%M:%SZ") if isinstance(v, datetime) else v)
         for k, v in doc.items()
@@ -91,7 +91,7 @@ def _json(doc):
 
 
 async def _staff(request, db, roles=None):
-    """(uid, role) of a valid global staff session, else (None, error answer)."""
+    """Staff uid for a valid global staff session, else (None, error answer)."""
     t1 = timestamp()
     session = request.state.session
     if not session.get("validsession"):
@@ -110,7 +110,7 @@ async def _staff(request, db, roles=None):
 
 
 async def _audit_event(db, actor, action, target=None, **details):
-    """Best-effort entry in the AltTeam audit log (distinct from the moderation journal)."""
+    """Best-effort AltTeam audit-log entry (unlike the moderation journal)."""
     await db.get(table="AltTeamAudit").insert_one(
         {
             "id": str(uuid4()),
@@ -124,7 +124,7 @@ async def _audit_event(db, actor, action, target=None, **details):
     )
 
 
-# ------------------------------------------------------------------ coins
+# coins
 
 
 @altteam.get("/g/s/altteam/user-profile/{userId}/wallet")
@@ -161,7 +161,7 @@ async def user_wallet(request: Request, userId: str, size: int = 30):
 
 @altteam.post("/g/s/altteam/user-profile/{userId}/coins")
 async def change_coins(request: Request, userId: str):
-    """{"amount": int (negative removes), "reason": str}. Never leaves a negative balance."""
+    """{"amount": int, "reason": str}; never leaves a negative balance."""
     from helpers import coin_ledger
 
     t1 = timestamp()
@@ -237,12 +237,12 @@ async def audit_log(request: Request, start: int = 0, size: int = 30, action: st
     return Base.Answer({"auditList": rows}, spent_time=timestamp() - t1)
 
 
-# ------------------------------------------------------------------ profile badges (lists for the admin screens)
+# profile badges (admin screens)
 
 
 @altteam.get("/g/s/altteam/profile-badge/catalog")
 async def badge_catalog(request: Request):
-    """Every catalog badge, active (status 0) and hidden (status 1), plus how many people hold it."""
+    """All catalog badges (active and hidden) with holder counts."""
     t1 = timestamp()
     db = await Database().init()
     _, error = await _staff(request, db)
@@ -271,7 +271,7 @@ async def badge_catalog(request: Request):
 
 @altteam.get("/g/s/altteam/user-profile/{userId}/badges")
 async def user_badges(request: Request, userId: str):
-    """Official/event badges this person currently holds (revoked ones left out)."""
+    """Badges this user currently holds, revoked ones excluded."""
     t1 = timestamp()
     db = await Database().init()
     _, error = await _staff(request, db)
@@ -290,7 +290,7 @@ async def user_badges(request: Request, userId: str):
     )
 
 
-# ------------------------------------------------------------------ server status
+# server status
 
 
 def _meminfo():
@@ -308,7 +308,7 @@ def _meminfo():
 
 @altteam.get("/g/s/altteam/server/status")
 async def server_status(request: Request):
-    """Read-only health numbers for the team (no hostnames, addresses or secrets)."""
+    """Read-only health numbers; no hostnames, addresses or secrets."""
     t1 = timestamp()
     db = await Database().init()
     _, error = await _staff(request, db)
@@ -662,8 +662,7 @@ async def edit_altteam_member(request: Request, userId: str, body: dict):
                 return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
             if not UserRole.is_valid_role(new_role):
                 return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
-            # Service/system roles (feed, system, undocumented 250/251) are not
-            # granted through this API.
+            # service/system roles (feed, system, 250/251) aren't granted here
             if new_role in (250, 251, 253, 254):
                 return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
@@ -734,7 +733,7 @@ async def support_reset_password(request: Request, ndcId: int = 0):
         if not target_user:
             return Errors.AccountNotExist(timestamp() - t1, lang=request.state.lang)
 
-        # Only outranked targets may be acted on; never yourself.
+        # only outranked targets may be acted on; never yourself
         if target_user["id"] == trigger_uid or not UserRole.can_act_on(
             user.get("role", 0), target_user.get("role", 0)
         ):
@@ -768,7 +767,7 @@ async def support_reset_password(request: Request, ndcId: int = 0):
             print(e)
             return Errors.MailError(timestamp() - t1, lang=request.state.lang)
         if not sent:
-            # Do not change the password if the new one could not be delivered.
+            # don't change the password if delivery failed
             return Errors.MailError(timestamp() - t1, lang=request.state.lang)
 
         _result = await table.update_one(
@@ -777,12 +776,11 @@ async def support_reset_password(request: Request, ndcId: int = 0):
         if _result.matched_count <= 0:
             return Errors.AccountNotExist(timestamp() - t1, lang=request.state.lang)
 
-        # Verify password was updated successfully in DB
         updated_user = await table.find_one({"id": target_user["id"]})
         if not updated_user or updated_user.get("passwordHash") != updateSecret:
             return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
-        # End all active sessions for the user so they must log in with the new password
+        # kill active sessions so the user must log in with the new password
         await SessionProcessor.EndAllByUser(target_user["id"])
 
         await _audit(
@@ -829,7 +827,7 @@ async def set_user_status(request: Request, userId: str):
         db.close()
         return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
 
-    # Only outranked targets may be acted on; never yourself.
+    # only outranked targets may be acted on; never yourself
     if userId == trigger_uid or not UserRole.can_act_on(
         user.get("role", 0), target.get("role", 0)
     ):
@@ -942,10 +940,7 @@ async def get_user_communities(request: Request, userId: str):
 
 
 async def _fetch_resource_config(resource_url: str) -> tuple[str, dict] | None:
-    """
-    Скачивает zip по resourceUrl, считает md5 всего архива и читает config.json из корня.
-    Возвращает (md5_hex, config_dict) либо None, если скачать/распарсить не удалось.
-    """
+    """Скачивает zip по resourceUrl: (md5, config) либо None при ошибке."""
     try:
         if not is_app_link(resource_url):
             raise Exception("Not trusted link")
@@ -1004,7 +999,7 @@ def _s3_put_zip(raw: bytes) -> str:
 async def _align_resource_id(
     resource_url: str, object_id: str, version: int | None = None
 ):
-    """The app looks the item up by config.json "id": make it the store id. Returns (url, md5, config) or None."""
+    """Align config.json "id" to the store id; (url, md5, config) or None."""
     try:
         if not is_app_link(resource_url):
             return None
@@ -1042,7 +1037,7 @@ async def _align_resource_id(
 
 
 def _discount_fields(price, status, percent) -> dict:
-    """AltTeam gives a percent; the app shows discountValue as the Amino+ price in coins."""
+    """AltTeam gives a percent; the app shows discountValue as the A+ price."""
     try:
         price = int(price or 0)
         percent = int(percent or 0)
@@ -1062,7 +1057,7 @@ def _discount_fields(price, status, percent) -> dict:
 
 
 async def _apply_discount(table, key: str, object_id: str, changes: dict):
-    """Edit: recompute the A+ price whenever the price or the discount changes."""
+    """Recompute the A+ price when price or discount changes."""
     if not {"price", "discountStatus", "discountValue"} & changes.keys():
         return
     cur = (
@@ -1104,7 +1099,7 @@ async def _purge_ownership(db, object_type: int, object_id: str, worn_field: str
     )
 
 
-#  Avatar Frames
+# avatar Frames
 
 
 @altteam.post("/g/s/altteam/altstore/avatar-frame")
@@ -1282,7 +1277,7 @@ async def list_frames(request: Request):
         db.close()
 
 
-#  Chat Bubbles
+# chat Bubbles
 
 
 @altteam.post("/g/s/altteam/altstore/chat-bubble")
@@ -1896,7 +1891,7 @@ async def discover_pick_set(request: Request, ndc_id: int):
         db.close()
 
 
-# Staff-only growth analytics. Counts are retained global account records, not community profiles.
+# staff-only growth analytics over retained global accounts
 def _growth_day(value):
     return value.strftime("%Y-%m-%dT00:00:00Z")
 
@@ -1931,7 +1926,7 @@ async def growth_overview(request: Request):
         now = datetime.now(UTC)
         today = now.replace(hour=0, minute=0, second=0, microsecond=0)
         table = db.get(table="Users")
-        # Aggregate only dates, language and status; no private account information is read.
+        # aggregate only date, language, status; no private account data
         rows = await table.aggregate(
             [
                 {
@@ -2000,7 +1995,7 @@ async def growth_overview(request: Request):
                 break
             streak += 1
         milestones, next_target = _growth_milestones(daily, total)
-        # Rolling 24 hours differs from UTC calendar today.
+        # rolling 24 hours differs from UTC calendar today
         rolling = await table.count_documents(
             {
                 "createdTime": {

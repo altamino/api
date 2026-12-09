@@ -74,7 +74,7 @@ async def answer(db, user, start=0, size=30):
         .limit(size)
         .to_list(size)
     )
-    # Atomic recent records also survive failure between the update and the secondary audit write.
+    # atomic recent records survive a failure between update and audit
     if start == 0:
         merged = {h["requestId"]: h for h in user.get("adminPlusHistory", [])}
         for r in rows:

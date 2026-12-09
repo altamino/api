@@ -1,6 +1,9 @@
 """Short recent-action activity only after a successful authenticated mutation."""
 
-import json, logging, re
+import json
+import logging
+import re
+
 from helpers.database.mongo import Database
 from helpers.database.redis import get as get_redis
 from helpers.native_access import NativeAccess, NativeError, native_id
@@ -81,5 +84,5 @@ async def record_success(request, response):
     except NativeError:
         return
     except Exception as error:
-        # A completed comment/vote must never become HTTP 500 due to ancillary presence.
+        # never fail a completed comment/vote due to presence side-effects
         log.warning("Recent live activity unavailable (%s)", type(error).__name__)

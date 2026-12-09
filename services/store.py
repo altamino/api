@@ -1,23 +1,23 @@
 from datetime import UTC, datetime, timedelta
 
+from helpers import plus_frames
 from helpers.database.mongo import Database
 from helpers.store import (
-    build_avatar_frame_response,
-    build_avatar_frame_icon,
-    build_preview_item,
-    build_chat_bubble_object,
-    get_ownership_map,
-    apply_ownership,
-    mark_activated,
-    _iso,
     TYPE_TO_GROUP,
+    _iso,
+    apply_ownership,
+    build_avatar_frame_icon,
+    build_avatar_frame_response,
+    build_chat_bubble_object,
+    build_preview_item,
+    get_ownership_map,
+    mark_activated,
 )
-from objects.types.store import RestrictType, StoreItemType, PurchaseError
-from helpers import plus_frames
+from objects.types.store import PurchaseError, RestrictType, StoreItemType
 
 
 class PurchaseResult:
-    __slots__ = ("store_item", "error_code", "error_message")
+    __slots__ = ("error_code", "error_message", "store_item")
 
     def __init__(self, store_item=None, error_code=None, error_message=None):
         self.store_item = store_item
@@ -42,7 +42,7 @@ HIDDEN = 1  # status set from the AltTeam store screen
 
 def _catalog_query(group_id: str) -> dict:
     if group_id == "avatar-frame":
-        # Comes with Amino+, not sold in the store.
+        # comes with Amino+, not sold in the store
         return {
             "frameId": {"$ne": plus_frames.INVISIBLE_FRAME_ID},
             "status": {"$ne": HIDDEN},
@@ -51,7 +51,7 @@ def _catalog_query(group_id: str) -> dict:
         return {"status": {"$ne": HIDDEN}}
     if group_id != "sticker":
         return {}
-    # Native types: 1 = normal store pack, 2 = personal, 3 = user/community-created.
+    # native types: 1=store pack, 2=personal, 3=user/community-created
     return {
         "collectionType": 1,
         "status": 0,
@@ -214,7 +214,7 @@ class StoreService:
                 _catalog_query(group_id)
             )
             if group_id == "sticker" and total == 0:
-                continue  # APK inserts a local emoji card into any returned sticker section.
+                continue  # APK adds a local emoji card to sticker sections
             section_list.append(
                 {
                     "name": meta["name"],
@@ -273,8 +273,7 @@ class StoreService:
     async def list_my_avatar_frames(self, start: int = 0, size: int = 20) -> list[dict]:
         own_map, owned_ids = await self._owned_docs(StoreItemType.AvatarFrame)
         invisible = plus_frames.INVISIBLE_FRAME_ID
-        # The invisible frame goes first (right after the app's own default); the rest keep their order and
-        # paging shifts by one so no frame repeats or goes missing between pages.
+        # invisible frame leads; paging shifts so no frame repeats or misses
         first = []
         if invisible in owned_ids:
             first = (
@@ -357,39 +356,6 @@ class StoreService:
         )
         docs = await cursor.to_list(length=None)
         return [d["ndcId"] for d in docs if d.get("ndcId")]
-
-    async def apply_avatar_frame(self, frame_id: str, apply_to_all: bool) -> bool:
-        if frame_id:
-            owned = await self._collection("UserStoreItems").find_one(
-                {
-                    "uid": self.uid,
-                    "objectType": StoreItemType.AvatarFrame,
-                    "objectId": frame_id,
-                }
-            )
-            if owned is None:
-                return False
-
-        value = frame_id or None
-        if not apply_to_all:
-            target = (
-                self.db.get(f"x{self.ndcId}", "Users")
-                if self.ndcId
-                else self._collection("Users")
-            )
-            await target.update_one({"id": self.uid}, {"$set": {"frameId": value}})
-            return True
-
-        for ndc in await self._user_ndc_ids():
-            await self.db.get(f"x{ndc}", "Users").update_one(
-                {"id": self.uid},
-                {"$set": {"frameId": value}},
-            )
-        await self._collection("Users").update_one(
-            {"id": self.uid},
-            {"$set": {"frameId": value}},
-        )
-        return True
 
     async def frame_icon(self, frame_id: str | None) -> dict | None:
 
@@ -507,7 +473,7 @@ class StoreService:
             )
             return PurchaseResult(store_item=store_item)
 
-        # hidden by the AltTeam store screen: off the shelf, buyers keep theirs
+        # hidden from the store screen; existing owners keep theirs
         if item.get("status") == HIDDEN and object_type in (
             StoreItemType.AvatarFrame,
             StoreItemType.ChatBubble,
@@ -546,7 +512,7 @@ class StoreService:
             and isinstance(item.get("discountValue"), int)
             and 0 <= item["discountValue"] < price
         ):
-            # Amino+ price (what the app shows A+ members as restrictionInfo.discountValue)
+            # amino+ price (app shows as restrictionInfo.discountValue)
             from helpers.profile_badges import plus_active
 
             buyer = (

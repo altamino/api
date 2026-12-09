@@ -1,19 +1,10 @@
 from re import match
+
 from packaging.version import Version
 
 
 class UserAgentProcessor:
-    """
-    Processor that validates "User-Agent".
-    Made because why not.
-
-    Possible User-Agents:
-    - android amino app header
-    - ios amino app header
-    - browser header
-
-    Maybe there will be more User-Agents.
-    """
+    """Validate the User-Agent header for Android, iOS and browser clients."""
 
     browser_pattern = r"Mozilla\/(\S+) (\(.*\))(?: (.*)|$)"
     dalvik_pattern = r"Dalvik\/(\S+) \(Linux; U; Android (\S+); .*; .*\)"
@@ -152,27 +143,24 @@ class UserAgentProcessor:
 
     @staticmethod
     def Validate(user_agent: str):
-        """
-        True - user_agent is valid
-        False - user_agent is NOT valid
-        """
+        """Return True when the User-Agent is valid."""
         browser = match(UserAgentProcessor.browser_pattern, user_agent)
         dalvik = match(UserAgentProcessor.dalvik_pattern, user_agent)
         apple = match(UserAgentProcessor.apple_pattern, user_agent)
 
         if dalvik:
             dalvik_version, android_version = dalvik.groups()
-            if Version(dalvik_version) < Version("2"):
-                return False
-            elif Version(android_version) < Version("6"):
+            if Version(dalvik_version) < Version("2") or Version(
+                android_version
+            ) < Version("6"):
                 return False
 
             return True
         elif apple:
             apple_device, os_type, os_version = apple.groups()
-            if apple_device not in UserAgentProcessor.apple_devices:
-                return False
-            elif Version(os_version) < Version("14.0"):
+            if apple_device not in UserAgentProcessor.apple_devices or Version(
+                os_version
+            ) < Version("14.0"):
                 return False
 
             return True

@@ -212,7 +212,7 @@ async def find_spec(db, request, uid, language, mid):
     for s in specs:
         if s["key"] not in LEGACY and module_id(s["key"], lang) == mid:
             return lang, s if s["enabled"] else None
-    # A stale adapter must never bring the old segment into the new segment.
+    # a stale adapter must never drag its old segment into the new one
     for other in Config.LANG_SEGMENTS:
         if other == lang:
             continue
@@ -225,7 +225,7 @@ async def find_spec(db, request, uid, language, mid):
 
 
 def paging(start, size, total):
-    # Native paging uses the same tokens as the rest of this API.
+    # native paging uses the same tokens as the rest of this API
     return calculate_page_tokens(start, size, [None] * min(size, max(0, total - start)))
 
 
@@ -317,7 +317,7 @@ async def community_page(db, viewer, lang, s, start, size, pageToken, category_i
 
 
 async def eligible_room(db, viewer, lang, ndc, tid):
-    # x0 rooms have no language metadata; don't guess their language.
+    # x0 rooms have no language metadata; don't guess their language
     if (
         not isinstance(ndc, int)
         or isinstance(ndc, bool)
@@ -343,9 +343,7 @@ async def eligible_room(db, viewer, lang, ndc, tid):
 
 
 async def eligible_rooms(db, viewer, lang, pointers):
-    # One fresh source snapshot per feed operation, bounded by its existing
-    # pointer list. Never retain membership, visibility, rooms or DTOs between
-    # requests. Keep the final public-room predicate identical to eligible_room.
+    # fresh per-request snapshot; never retain rooms/DTOs between requests
     targets = {}
     for ndc, tid in pointers:
         if (
@@ -379,7 +377,7 @@ async def eligible_rooms(db, viewer, lang, pointers):
         ):
             tid = room.get("id")
             if tid in seen:
-                # An ambiguous duplicate must never relax access restrictions.
+                # an ambiguous duplicate must never relax access restrictions
                 found.pop((ndc, tid), None)
                 continue
             seen.add(tid)
@@ -400,7 +398,7 @@ async def chat_page(db, viewer, lang, s, start, size, pageToken):
     cutoff = datetime.now(UTC) - timedelta(seconds=90)
     candidates = await _candidates(db, viewer, cutoff)
     mode = s["mode"]
-    # Live modules are global. Published and manually curated chats retain their language scope.
+    # live modules are global; published/manual chats stay language-scoped
     live_lang = None if mode == "live" else lang
     comms = {
         r["id"]: r
@@ -418,7 +416,7 @@ async def chat_page(db, viewer, lang, s, start, size, pageToken):
     elif mode == "manual_chat":
         pointers = [(v["ndcId"], v["threadId"]) for v in s["pinned"]]
     else:
-        # Global publication index is a hint; recheck the room's actual flag.
+        # global publication index is a hint; recheck the room's actual flag
         rows = (
             await db.get(table="GlobalPublishedChats")
             .find({"ndcId": {"$in": list(comms)}}, {"ndcId": 1, "threadId": 1})
@@ -436,7 +434,7 @@ async def chat_page(db, viewer, lang, s, start, size, pageToken):
     selected = []
     for ndc, tid in dict.fromkeys(pointers):
         if mode == "live" and ndc == 0:
-            # Global public room, already checked against the current live state and viewer restrictions.
+            # global room; live state and viewer restrictions already checked
             if (ndc, tid) not in live:
                 continue
             room = await db.get("x0", "Chats").find_one(

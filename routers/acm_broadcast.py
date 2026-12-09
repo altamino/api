@@ -27,7 +27,7 @@ COLLECTION = "CommunityBroadcastTasks"
 MAX_SCHEDULE = 7 * 86400
 MAX_PER_DAY = 24
 MAX_RECIPIENTS = 20000
-# error codes the app knows (SendBroadcastHelper): it shows a clear message for each
+# error codes the app knows; each shows a clear message
 LIMIT_COUNT, LINK_NOT_IN_COMMUNITY, BAD_TIME = 2502, 2503, 2504
 
 
@@ -202,7 +202,7 @@ async def broadcast_create(request: Request, ndcId: int):
                 ndcId,
             )
         payload["u"] = canonical
-        # 24 slots per community per UTC delivery date, including canceled tasks.
+        # 24 slots per community per UTC day, including canceled tasks
         delivery = datetime.fromtimestamp(scheduled, UTC)
         day_key = f"{ndcId}:{delivery.date().isoformat()}"
         row = {
@@ -224,7 +224,7 @@ async def broadcast_create(request: Request, ndcId: int):
             "influencedOpensCount": 0,
         }
         table = db.get(table=COLLECTION)
-        # The legacy daily key is slot zero. Unique IDs enforce the cap atomically.
+        # the legacy daily key is slot zero; unique ids enforce the cap
         for slot in range(MAX_PER_DAY):
             key = day_key if slot == 0 else f"{day_key}:{slot}"
             row["_id"] = key
@@ -366,7 +366,7 @@ async def broadcast_status(request: Request, ndcId: int, taskId: str):
 
 
 async def eligible_devices(db, ndcId, members):
-    # Respect both community/global account preferences and device-level opt-out.
+    # respect community/global preferences and device-level opt-out
     opt = {
         "status": {"$nin": [5, 9, 10, 11]},
         "pushSettings.pushEnabled": {"$ne": False},
@@ -458,7 +458,7 @@ async def deliver(db, row):
                     }
                 },
             )
-    # FCM acceptance is not confirmation of delivery or opens.
+    # FCM acceptance is not confirmation of delivery or opens
     await table.update_one(
         key,
         {
@@ -475,7 +475,7 @@ async def deliver(db, row):
 async def run_once(db):
     table = db.get(table=COLLECTION)
     now = int(timestamp())
-    # A worker interruption could have partially delivered. Do not resend.
+    # a worker interruption could have partially delivered. Do not resend
     await table.update_many(
         {"status": 4, "leaseUntil": {"$lt": now}},
         {"$set": {"status": 9, "modifiedTime": now_iso()}},

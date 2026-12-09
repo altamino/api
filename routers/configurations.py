@@ -139,7 +139,7 @@ async def supported_languages_config(request: Request):
     return Base.Answer({"supportedLanguages": Config.LANG_SEGMENTS})
 
 
-# GET /g/s/membership: routers/amino_plus.py
+# GET /g/s/membership lives in routers/amino_plus.py
 async def membership_config(request: Request):
     return Base.Answer(
         {
@@ -181,17 +181,14 @@ async def full_reminder_configs(request: Request, ndcId: int = 0):
 async def some_auth_config(request: Request):
     return Base.Answer(
         {"mobileSignUpProviderList": []}
-    )  # [8] <- allow phone register & login
+    )  # [8] enables phone register/login
 
 
 @configurations.post("/g/s/client-config")
 async def client_configs(request: Request):
-    # t1 = timestamp()
-    # data = request.state.json_body
 
     return Base.Answer(
         {"clientConfig": {}},
-        # spent_time=timestamp()-t1
     )
 
 
@@ -243,8 +240,7 @@ PICKS_TITLES = {
 }
 
 
-# The native Discover adapter identifies modules by moduleId, not by dataUrl.
-# A stable per-segment ID forces it to replace stale adapters when languages change.
+# stable per-segment moduleIds make the native adapter replace stale ones
 _DISCOVER_BASE_IDS = {
     "banner": "1c4ea74e-b500-4c72-821f-0677a5078bdc",
     "picks": "5c4ea74e-b500-4c72-821f-0677a5078be0",
@@ -266,8 +262,8 @@ def discover_module_id(kind, segment):
 async def discover_feed_segment(db, uid, request, language, moduleId, kind):
     scoped = _DISCOVER_SCOPED_IDS[kind].get(moduleId)
     if scoped or moduleId == _DISCOVER_BASE_IDS[kind]:
-        # NDCLANG is the user's current selection. A request from an old adapter
-        # must never reintroduce its previous language into the current feed.
+        # NDCLANG is the current selection; an old adapter must not reintroduce
+        # its previous language into the current feed
         header = request_content_segment(request)
         if header:
             return header
@@ -595,7 +591,7 @@ async def banner(
                 .sort([("order", 1), ("id", 1)])
                 .to_list(None)
             )
-            # Local banners have their own order, followed by shared global banners.
+            # segment banners first, then shared global ones
             rows.sort(key=lambda b: 0 if b.get("segment") == segment else 1)
             pairs = [
                 (
@@ -662,8 +658,7 @@ async def discover_spotlight_feed(
         db.close()
 
 
-# ================================================================== community-scoped config wrappers, empty
-# discovery catalogues and topic feeds (merged from gap_acm / gap_misc / gap_ios)
+# community-scoped config wrappers, empty catalogues, topic feeds
 
 _EMPTY_ROUTES = (
     ("/g/s/persona/bookmarked-topics", "topicList", {}),

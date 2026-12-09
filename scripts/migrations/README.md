@@ -22,3 +22,16 @@ skipped, and an index name collision is reported instead of replaced.
 python -m scripts.migrations.ensure_perf_indexes --dry-run   # plan only
 python -m scripts.migrations.ensure_perf_indexes             # create
 ```
+
+## `backfill_email_keys.py`
+
+Adds `emailKey` (the canonical mailbox, see `EmailProcessor.Canonical`) to
+legacy `Users` rows created before the field existed, and reports mailboxes
+that already own more than one account. Rows in a duplicate group are left
+without the key so the unique index can be built; they keep working through
+the regex fallback until an operator merges them.
+
+```sh
+python -m scripts.migrations.backfill_email_keys --dry-run   # plan + duplicates
+python -m scripts.migrations.backfill_email_keys             # write emailKey
+```

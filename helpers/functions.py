@@ -35,12 +35,10 @@ def audio_length(data: bytes) -> float:
 
 
 def is_app_link(url: str) -> bool:
-    """
-    to avoid external links
-    """
+    """Reject external links."""
     if not isinstance(url, str) or not url or len(url) > 2048:
         return False
-    # Backslashes and whitespace parse differently across clients; reject them.
+    # backslashes/whitespace parse differently across clients; reject
     if "\\" in url or any(c.isspace() for c in url):
         return False
 
@@ -83,9 +81,7 @@ def detect_file_ext(data: bytes) -> str | None:
 
 
 def parse_page_token(pageToken: str | None, start: int) -> int:
-    """
-    start param is important since it will fallback to it when pagetoken is invalid
-    """
+    """Decode pageToken; fall back to start when invalid."""
 
     try:
         decoded = b85decode(pageToken).decode()
@@ -95,12 +91,7 @@ def parse_page_token(pageToken: str | None, start: int) -> int:
 
 
 def calculate_page_tokens(start: int, size: int, data: list) -> dict:
-    """
-    data param is important since
-    if there is no data or len(data) < size
-    it will return empty nextPageToken
-    to stop infinite loop of getting data
-    """
+    """Paging tokens; nextPageToken is None when data < size (ends loop)."""
     prevPageCalc = "0" if start - size <= 0 else str(start - size)
     nextPageCalc = str(size + start)
 
@@ -122,7 +113,7 @@ def is_valid_uuid4(uuid_str: str) -> bool:
 
 
 def get_ip(request: Request) -> str:
-    """since our servers under cloudflare, we need CF-Connecting-IP instead of X-Forwarded-For"""
+    """Behind Cloudflare: prefer CF-Connecting-IP over X-Forwarded-For."""
     return (
         request.headers.get("CF-Connecting-IP")
         or request.headers.get("X-Forwarded-For")
@@ -136,10 +127,7 @@ def get_hashed_ip(request: Request) -> str:
 
 
 def make_hash(*args: str | bytes, salt: bytes = None, need_salt: bool = False):
-    """
-    pass any data that string or bytes to make hash
-    salt is max 8 bytes long
-    """
+    """Hash strings/bytes; salt is max 8 bytes."""
     to_hash = b"".join(
         [item if isinstance(item, bytes) else item.encode() for item in args]
     )

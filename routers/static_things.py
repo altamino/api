@@ -114,8 +114,7 @@ async def check_captcha(data):
         return False
     if not isinstance(answer, str) or not re.fullmatch(r"[0-9]{6}", answer.strip()):
         return False
-    # A challenge is usable for one attempt, including an incorrect guess.
-    # Stateless generation avoids storing challenges for every page view.
+    # one attempt per challenge; stateless, nothing per page view
     if not await redis().set(
         "recovery:captcha-used:" + digest("captcha-use", token),
         "1",
@@ -374,7 +373,7 @@ async def request_reset(request: Request):
         if not await redis().set("recovery:cooldown:" + ek, "1", nx=True, ex=60):
             return result(request, "rate_limit", 429)
         handle = secrets.token_urlsafe(32)
-        # Never reveal whether this address belongs to an account.
+        # never reveal whether this address belongs to an account
         db = await Database().init()
         try:
             rows = (
@@ -519,7 +518,7 @@ async def billing_coin_icon(amount: int):
     )
 
 
-# Public base prices only; no account or purchase information.
+# public base prices only; no account or purchase information
 _billing_price_cache = {}
 _billing_price_updated = 0.0
 _billing_price_lock = asyncio.Lock()
@@ -585,7 +584,7 @@ async def billing_catalog_prices(country: str):
                 _billing_price_cache = table
                 _billing_price_updated = time.monotonic()
             except Exception:
-                # Never publish an expired cached price as current.
+                # never publish an expired cached price as current
                 return JSONResponse(
                     {"prices": {}},
                     status_code=503,
@@ -614,7 +613,7 @@ async def billing_history_icon(name: str):
     )
 
 
-# Public, immutable cover for native Project Team link snippets.
+# public, immutable cover for native Project Team link snippets
 from functools import lru_cache
 
 

@@ -1,16 +1,17 @@
-"""Materialized community discovery, immutable generations and server-only refresh."""
+"""Materialized community discovery with immutable generations."""
 
 import asyncio
 import logging
-import math
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone, timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
+
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
-from helpers.database.mongo import Database
+
 from helpers.community_ranking_config import CONFIG
 from helpers.community_ranking_signals import score, search_fields
+from helpers.database.mongo import Database
 
 log = logging.getLogger(__name__)
 RANKS = "CommunityRanking"
@@ -19,7 +20,7 @@ HISTORY = "CommunityRankingHistory"
 
 
 def now_utc():
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def public_filter(language=None):
@@ -72,7 +73,7 @@ async def collect_metrics(db, row, now):
     from objects.communities import _compute_community_heat
 
     users = db.get("x" + str(row["id"]), "Users")
-    # Keep the native heat EXACTLY as currently defined, including its sample shrinkage.
+    # native heat as defined, including sample shrinkage
     heat = await _compute_community_heat(users)
     days = [(now - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(14)]
     pipeline = [
@@ -216,7 +217,7 @@ async def collect_metrics(db, row, now):
         "topTimeShare": counts.get("top", 0) / max(1, counts.get("total", 0)),
         "dailyParticipants": [daily.get(d, 0) for d in days],
     }
-    # Only published community blogs: never scan private chat messages or collect their text.
+    # published blogs only; never scan private chat messages
     cutoff = (now - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
     posts = [
         {
@@ -360,8 +361,8 @@ async def refresh(db=None):
                     now.date() - datetime.strptime(history["day"], "%Y-%m-%d").date()
                 ).days
             scores = score(row, metrics, history, defaults, now)
-            from objects.communities import _get_community_head_list
             from objects import User
+            from objects.communities import _get_community_head_list
 
             users = db.get("x" + str(ndc), "Users")
             agent = await users.find_one({"id": row.get("agent")})
@@ -394,7 +395,7 @@ async def refresh(db=None):
                 upsert=True,
             )
             count += 1
-        # Publish atomically only after the entire bounded-memory sweep succeeded.
+        # publish only after the bounded-memory sweep succeeds
         await meta.update_one(
             {"_id": "current"},
             {"$set": {"generation": generation, "updatedAt": now, "count": count}},

@@ -1,6 +1,7 @@
 """Native Notice contract. Storage remains unchanged; never fabricate an actor."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+
 from helpers.chat_media_metadata import preview_content
 
 
@@ -9,14 +10,14 @@ def native_time(value):
         return None
     try:
         if isinstance(value, (int, float)):
-            value = datetime.fromtimestamp(value / 1000, timezone.utc)
+            value = datetime.fromtimestamp(value / 1000, UTC)
         elif isinstance(value, str):
             value = datetime.fromisoformat(value.replace("Z", "+00:00"))
         if not isinstance(value, datetime):
             return None
         return (
-            value.replace(tzinfo=value.tzinfo or timezone.utc)
-            .astimezone(timezone.utc)
+            value.replace(tzinfo=value.tzinfo or UTC)
+            .astimezone(UTC)
             .strftime("%Y-%m-%dT%H:%M:%SZ")
         )
     except (ValueError, OverflowError, OSError):
@@ -45,8 +46,7 @@ def notification_dto(doc, ndc_id, operator):
     result = {key: doc.get(key) for key in keys}
     for key in ("parentText", "objectText", "contextText"):
         result[key] = preview_content(result.get(key))
-    # NoticeListFragment uses contextNdcId for profile navigation. A missing
-    # value becomes zero in Java and incorrectly opens the global profile.
+    # NoticeListFragment uses contextNdcId; missing becomes 0 (global)
     result["contextNdcId"] = (
         ndc_id
         if ndc_id or doc.get("type") in (1, 2)

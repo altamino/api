@@ -2,32 +2,30 @@ import asyncio
 import time
 from functools import lru_cache
 
-import motor.motor_asyncio
+from pymongo import AsyncMongoClient
 
 from ..config import Config
 
-# One client (and its connection pool) per event loop, shared by every Database().
-# Before this, each Database() built a new client: a TCP connect + SCRAM auth + monitor
-# threads per request (~130 new Mongo connections/s), which is what kept api and mongo busy.
+# one client per event loop shared by every Database();
+# per-request clients burned ~130 connections/s
 _clients: dict = {}
 
 
-def _client() -> motor.motor_asyncio.AsyncIOMotorClient:
+def _client() -> AsyncMongoClient:
     try:
         key = id(asyncio.get_running_loop())
     except RuntimeError:
         key = None
     client = _clients.get(key)
     if client is None:
-        client = motor.motor_asyncio.AsyncIOMotorClient(
+        client = AsyncMongoClient(
             Config.MONGODB_CONNECTION_STRING, uuidRepresentation="pythonLegacy"
         )
         _clients[key] = client
     return client
 
 
-# chats looked up by messageId without an index = full scans (reactions, replies, edits);
-# new chat collections get the index the first time this process touches them
+# messageId lookups need an index; new chat collections get it on first access
 _indexed: set = set()
 _tasks: set = set()
 _index_lanes: dict = {}
@@ -42,8 +40,7 @@ def _ensure_message_index(collection) -> None:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
-    # Limit outstanding builds, even when many new chat collections are touched.
-    # A skipped collection can be scheduled on its next access.
+    # cap outstanding builds; a skipped collection is scheduled on next access
     if len(_tasks) >= 64:
         return
     _indexed.add(key)
@@ -74,7 +71,7 @@ def _ensure_message_index(collection) -> None:
                 try:
                     await collection.create_index([(field, direction)], name=name)
                 except Exception:
-                    complete = False  # retry transient/conflicting builds without failing a request
+                    complete = False  # retry transient/conflicting builds, don't fail the request
             if not complete:
                 _indexed.discard(key)
                 if len(_index_retry) >= 50000:
@@ -96,8 +93,7 @@ def _cached_handle(client_identity, client, database, table):
 
 
 def _handle(client, database, table):
-    # Motor clients with equal connection options can compare equal even when
-    # bound to different event loops. Identity MUST participate in the cache key.
+    # clients with equal config compare equal; identity must be in the cache key
     return _cached_handle(id(client), client, database, table)
 
 

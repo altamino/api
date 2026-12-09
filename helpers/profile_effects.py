@@ -1,13 +1,7 @@
-"""Profile effects sold in the store: animations (animated WebP/GIF) that play over a profile when it opens.
-
-The built-in particle effects (cosmetics.EFFECTS) are free and drawn by the app. Store effects are data:
-ProfileEffectItems (global) = {effectId, name: {pt, es, en, fr}, url, previewUrl, price, status (0 on sale, 1 hidden),
-order, createdTime}; bought ones live in UserProfileEffects = {uid, effectId, price, purchasedAt}.
-A bought effect stays owned even if it leaves the store later.
-"""
+"""Store profile effect overlays (WebP/GIF); a bought effect stays owned even if removed from the store."""
 
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from helpers import coin_ledger
 
@@ -92,7 +86,7 @@ _indexed = False
 
 
 async def purchase(db, uid, effect_id):
-    """Coins out, effect in. Buying something already owned is a no-op. Raises LookupError / ValueError("coins")."""
+    """Buy an effect: coins out, effect in. Already-owned is a no-op. Raises LookupError / ValueError("coins")."""
     global _indexed
     if not _indexed:
         await ensure_indexes(db)
@@ -116,13 +110,13 @@ async def purchase(db, uid, effect_id):
                 "uid": uid,
                 "effectId": effect_id,
                 "price": price,
-                "purchasedAt": datetime.now(timezone.utc),
+                "purchasedAt": datetime.now(UTC),
             }
         )
     except Exception:
         if (
             price > 0
-        ):  # e.g. two taps at once: the unique index kept one; give the second payment back
+        ):  # e.g. double-tap: unique index kept one row; refund the duplicate
             await db.get(table="Users").update_one(
                 {"id": uid}, {"$inc": {"coins": price}}
             )
@@ -149,7 +143,7 @@ async def ensure_indexes(db):
     await db.get(table="ProfileEffectItems").create_index("effectId", unique=True)
 
 
-# ---------------------------------------------------------------- staff (AltTeam store screen)
+# staff (altteam store screen)
 
 ART_PREFIX = "store-resources/effects/"
 LANGS = ("pt", "es", "en", "fr")
@@ -245,7 +239,7 @@ async def staff_create(db, data):
         )
     if not valid_id(effect_id):
         raise ValueError("effectId")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     row = {
         "effectId": effect_id,
         "name": label,
@@ -288,7 +282,7 @@ async def staff_edit(db, effect_id, data):
         changes["order"] = data["order"]
     if not changes:
         raise ValueError("empty")
-    changes["modifiedTime"] = datetime.now(timezone.utc)
+    changes["modifiedTime"] = datetime.now(UTC)
     got = await db.get(table="ProfileEffectItems").update_one(
         {"effectId": effect_id}, {"$set": changes}
     )

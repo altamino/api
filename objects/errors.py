@@ -1,5 +1,4 @@
 from random import choice
-from typing import Union
 
 from helpers.i18n import i18n
 
@@ -8,7 +7,7 @@ from .base import Base
 
 class Errors:
     @staticmethod
-    def UserStruck(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def UserStruck(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=230,
             html_status_code=403,
@@ -30,7 +29,7 @@ class Errors:
         api_code: int,
         api_message: str = None,
         html_status_code: int = 400,
-        spent_time: Union[int, float] = 0,
+        spent_time: float = 0,
         lang: str = "en",
     ):
         return Base.Answer(
@@ -41,7 +40,7 @@ class Errors:
         )
 
     @staticmethod
-    def Exs9(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def Exs9(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=1000000,
             html_status_code=400,
@@ -50,7 +49,7 @@ class Errors:
         )
 
     @staticmethod
-    def SUS(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def SUS(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=420024,
             html_status_code=420,
@@ -59,7 +58,7 @@ class Errors:
         )
 
     @staticmethod
-    def UnsupportedClient(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def UnsupportedClient(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=100,
             html_status_code=400,
@@ -68,7 +67,7 @@ class Errors:
         )
 
     @staticmethod
-    def ExpiredRequest(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def ExpiredRequest(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=10501,
             html_status_code=400,
@@ -77,7 +76,7 @@ class Errors:
         )
 
     @staticmethod
-    def ExpiredSession(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def ExpiredSession(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=105,
             html_status_code=440,
@@ -86,7 +85,7 @@ class Errors:
         )
 
     @staticmethod
-    def InvalidSession(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def InvalidSession(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=105,
             html_status_code=440,
@@ -95,7 +94,7 @@ class Errors:
         )
 
     @staticmethod
-    def InternalServerError(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def InternalServerError(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=500,
             html_status_code=500,
@@ -104,11 +103,11 @@ class Errors:
         )
 
     @staticmethod
-    def InternalError(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def InternalError(spent_time: float = 0, lang: str = "en"):
         return Errors.InternalServerError(spent_time, lang=lang)
 
     @staticmethod
-    def MailError(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def MailError(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=500,
             html_status_code=500,
@@ -117,7 +116,7 @@ class Errors:
         )
 
     @staticmethod
-    def WaitMinuteForAnotherCode(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def WaitMinuteForAnotherCode(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=219,
             html_status_code=400,
@@ -126,7 +125,7 @@ class Errors:
         )
 
     @staticmethod
-    def TooManyRequest(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def TooManyRequest(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=219,
             html_status_code=400,
@@ -135,7 +134,7 @@ class Errors:
         )
 
     @staticmethod
-    def Forbidden(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def Forbidden(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=403,
             html_status_code=403,
@@ -144,7 +143,7 @@ class Errors:
         )
 
     @staticmethod
-    def IpFrozen(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def IpFrozen(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=403,
             html_status_code=403,
@@ -153,7 +152,7 @@ class Errors:
         )
 
     @staticmethod
-    def OutdatedDevice(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def OutdatedDevice(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=218,
             html_status_code=400,
@@ -162,7 +161,7 @@ class Errors:
         )
 
     @staticmethod
-    def InvalidPath(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def InvalidPath(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=100,
             html_status_code=404,
@@ -171,7 +170,7 @@ class Errors:
         )
 
     @staticmethod
-    def UnimplementedPath(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def UnimplementedPath(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=103,
             html_status_code=400,
@@ -180,7 +179,7 @@ class Errors:
         )
 
     @staticmethod
-    def PathUnderMaintenance(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def PathUnderMaintenance(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=103,
             html_status_code=500,
@@ -189,7 +188,7 @@ class Errors:
         )
 
     @staticmethod
-    def PathWorkingInvalid(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def PathWorkingInvalid(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=103,
             html_status_code=500,
@@ -198,7 +197,7 @@ class Errors:
         )
 
     @staticmethod
-    def InvalidRequest(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def InvalidRequest(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=103,
             html_status_code=400,
@@ -207,7 +206,7 @@ class Errors:
         )
 
     @staticmethod
-    def InvalidMediaContent(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def InvalidMediaContent(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=103,
             html_status_code=400,
@@ -216,7 +215,7 @@ class Errors:
         )
 
     @staticmethod
-    def NSFWContent(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def NSFWContent(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=403,
             html_status_code=403,
@@ -225,7 +224,25 @@ class Errors:
         )
 
     @staticmethod
-    def BigMediaContent(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def UnsafeLink(spent_time: float = 0, lang: str = "en"):
+        return Base.Answer(
+            api_status_code=403,
+            html_status_code=403,
+            api_message=i18n.get("errors.UnsafeLink", lang=lang),
+            spent_time=spent_time,
+        )
+
+    @staticmethod
+    def CrashText(spent_time: float = 0, lang: str = "en"):
+        return Base.Answer(
+            api_status_code=403,
+            html_status_code=403,
+            api_message=i18n.get("errors.CrashText", lang=lang),
+            spent_time=spent_time,
+        )
+
+    @staticmethod
+    def BigMediaContent(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=102,
             html_status_code=400,
@@ -234,7 +251,7 @@ class Errors:
         )
 
     @staticmethod
-    def NotEnoughCoins(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def NotEnoughCoins(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=2001,
             html_status_code=400,
@@ -243,7 +260,7 @@ class Errors:
         )
 
     @staticmethod
-    def AlreadyClaimed(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def AlreadyClaimed(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=2601,
             html_status_code=403,
@@ -252,7 +269,7 @@ class Errors:
         )
 
     @staticmethod
-    def LotteryPlayed(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def LotteryPlayed(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=4400,
             html_status_code=403,
@@ -261,7 +278,7 @@ class Errors:
         )
 
     @staticmethod
-    def LotteryNotAvailable(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def LotteryNotAvailable(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=4400,
             html_status_code=403,
@@ -270,7 +287,7 @@ class Errors:
         )
 
     @staticmethod
-    def BigMessage(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def BigMessage(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=1664,
             html_status_code=400,
@@ -279,9 +296,7 @@ class Errors:
         )
 
     @staticmethod
-    def VerificationRequired(
-        url: str, spent_time: Union[int, float] = 0, lang: str = "en"
-    ):
+    def VerificationRequired(url: str, spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             data={
                 "url": url,
@@ -301,7 +316,7 @@ class Errors:
         )
 
     @staticmethod
-    def IncorrectVerificationCode(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def IncorrectVerificationCode(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=3102,
             html_status_code=400,
@@ -310,7 +325,7 @@ class Errors:
         )
 
     @staticmethod
-    def EmailWasTaken(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def EmailWasTaken(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=215,
             html_status_code=400,
@@ -319,7 +334,7 @@ class Errors:
         )
 
     @staticmethod
-    def AminoIdWasTaken(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def AminoIdWasTaken(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=215,
             html_status_code=400,
@@ -328,7 +343,7 @@ class Errors:
         )
 
     @staticmethod
-    def NotWorkingEmail(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def NotWorkingEmail(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=215,
             html_status_code=400,
@@ -337,7 +352,7 @@ class Errors:
         )
 
     @staticmethod
-    def InvalidEmail(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def InvalidEmail(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=215,
             html_status_code=400,
@@ -346,7 +361,7 @@ class Errors:
         )
 
     @staticmethod
-    def ExpiredVerificationCode(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def ExpiredVerificationCode(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=3103,
             html_status_code=400,
@@ -355,7 +370,7 @@ class Errors:
         )
 
     @staticmethod
-    def InvalidVerificationCode(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def InvalidVerificationCode(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=3104,
             html_status_code=400,
@@ -364,9 +379,7 @@ class Errors:
         )
 
     @staticmethod
-    def VerificationCodeAlreadySent(
-        spent_time: Union[int, float] = 0, lang: str = "en"
-    ):
+    def VerificationCodeAlreadySent(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=3105,
             html_status_code=400,
@@ -375,7 +388,7 @@ class Errors:
         )
 
     @staticmethod
-    def WeakPassword(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def WeakPassword(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=2001,
             html_status_code=400,
@@ -384,7 +397,7 @@ class Errors:
         )
 
     @staticmethod
-    def InvalidLogin(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def InvalidLogin(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=200,
             html_status_code=400,
@@ -393,7 +406,7 @@ class Errors:
         )
 
     @staticmethod
-    def AccountNotExist(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def AccountNotExist(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=216,
             html_status_code=400,
@@ -402,7 +415,7 @@ class Errors:
         )
 
     @staticmethod
-    def DataNotExist(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def DataNotExist(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=107,
             html_status_code=400,
@@ -411,7 +424,7 @@ class Errors:
         )
 
     @staticmethod
-    def AccountDisabled(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def AccountDisabled(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=201,
             html_status_code=400,
@@ -420,7 +433,7 @@ class Errors:
         )
 
     @staticmethod
-    def AccountDeleted(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def AccountDeleted(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=246,
             html_status_code=400,
@@ -429,7 +442,7 @@ class Errors:
         )
 
     @staticmethod
-    def UnverifiedEmail(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def UnverifiedEmail(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=246,
             html_status_code=400,
@@ -438,7 +451,7 @@ class Errors:
         )
 
     @staticmethod
-    def TooManyChatUsers(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def TooManyChatUsers(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=1605,
             html_status_code=400,
@@ -447,7 +460,7 @@ class Errors:
         )
 
     @staticmethod
-    def TooManyInvitedUsers(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def TooManyInvitedUsers(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=1606,
             html_status_code=400,
@@ -456,7 +469,7 @@ class Errors:
         )
 
     @staticmethod
-    def ChatInvitesForbidden(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def ChatInvitesForbidden(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=1611,
             html_status_code=400,
@@ -465,7 +478,7 @@ class Errors:
         )
 
     @staticmethod
-    def RemovedFromChat(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def RemovedFromChat(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=1612,
             html_status_code=400,
@@ -474,7 +487,7 @@ class Errors:
         )
 
     @staticmethod
-    def UserNotJoined(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def UserNotJoined(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=1612,
             html_status_code=400,
@@ -483,7 +496,7 @@ class Errors:
         )
 
     @staticmethod
-    def MemberKickedByOrganizer(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def MemberKickedByOrganizer(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=1637,
             html_status_code=400,
@@ -492,7 +505,7 @@ class Errors:
         )
 
     @staticmethod
-    def UserBanned(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def UserBanned(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=229,
             html_status_code=400,
@@ -501,7 +514,7 @@ class Errors:
         )
 
     @staticmethod
-    def UserUnavailable(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def UserUnavailable(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=225,
             html_status_code=400,
@@ -510,7 +523,7 @@ class Errors:
         )
 
     @staticmethod
-    def ViewModeEnabled(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def ViewModeEnabled(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=1663,
             html_status_code=400,
@@ -519,7 +532,7 @@ class Errors:
         )
 
     @staticmethod
-    def ChatMessageTooBig(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def ChatMessageTooBig(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=1664,
             html_status_code=400,
@@ -528,7 +541,7 @@ class Errors:
         )
 
     @staticmethod
-    def InvalidMessage(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def InvalidMessage(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=103,
             html_status_code=400,
@@ -537,7 +550,7 @@ class Errors:
         )
 
     @staticmethod
-    def NotEnoughRights(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def NotEnoughRights(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=110,
             html_status_code=400,
@@ -546,7 +559,7 @@ class Errors:
         )
 
     @staticmethod
-    def MythicData(spent_time: Union[int, float] = 0, lang: str = "en"):
+    def MythicData(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=1600,
             html_status_code=400,

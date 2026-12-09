@@ -1,12 +1,4 @@
-"""Stories (blogType 9): posts made of scenes (the app's story editor), shown in story players and feeds.
-
-A story lives in its community (x{n}.Blogs, like any post). Global places (Discover, a member's stories on the
-global profile, liked stories) find them through a small global index, StoryIndex = {blogId, ndcId, authorId,
-createdTime, global}; every read re-checks the post itself, so deleted/hidden stories never show.
-
-Votes and comments use the post's single pool. The app keeps community and global counters apart and also
-adds them up, so community answers fill the community counters and global answers fill the global ones.
-"""
+"""Stories (blogType 9): scene-based posts indexed globally via StoryIndex."""
 
 import json
 from uuid import uuid4
@@ -19,7 +11,7 @@ MAX_SCENES_BYTES = 256 * 1024
 
 
 def clean_scenes(value):
-    """The editor's scene list, kept as sent; every scene gets a sceneId (poll/quiz votes use it)."""
+    """Keep the editor scene list; assign a sceneId to each scene."""
     if not isinstance(value, list) or not 1 <= len(value) <= MAX_SCENES:
         raise ValueError("sceneList")
     if len(json.dumps(value, separators=(",", ":"), default=str)) > MAX_SCENES_BYTES:
@@ -41,7 +33,7 @@ def clean_scenes(value):
 
 
 def _clean_poll(poll):
-    """Poll scene: every option gets an id; counts come from the stored votes, never from the client."""
+    """Poll scene: ids for options; counts come from stored votes."""
     if (
         not isinstance(poll, dict)
         or not isinstance(poll.get("polloptList"), list)
@@ -77,7 +69,7 @@ def _clean_poll(poll):
 
 
 def _clean_question(question):
-    """Quiz scene: the question and its options get ids (the quiz result is graded with them)."""
+    """Quiz scene: assign ids to the question and its options."""
     if not isinstance(question, dict):
         raise ValueError("question")
     question = dict(question)
@@ -100,7 +92,7 @@ def _clean_question(question):
 
 
 def quiz_questions(blog):
-    """The quiz questions of a story's quiz scenes, shaped like a quiz post's quizQuestionList."""
+    """Quiz questions from a story's quiz scenes."""
     return [
         sc["question"]
         for sc in blog.get("sceneList") or []
@@ -182,7 +174,7 @@ async def _with_poll_counts(db, ndc, scenes, viewer):
 
 
 async def story_info(data: dict, db, ndc, viewer) -> dict:
-    """Extra fields Blog.Info returns for a story (poll scenes carry their live counts and the viewer's vote)."""
+    """Story-only fields Blog.Info adds (live poll counts and viewer's vote)."""
     return {
         "sceneList": await _with_poll_counts(
             db, ndc, data.get("sceneList") or [], viewer
@@ -199,7 +191,7 @@ async def story_info(data: dict, db, ndc, viewer) -> dict:
 
 
 def as_global(blog: dict) -> dict:
-    """The same numbers, as the app reads them in global scope (Discover, global profile)."""
+    """Same numbers as the app reads in global scope (Discover, profile)."""
     blog = dict(blog)
     blog["globalVotesCount"] = blog.get("votesCount", 0)
     blog["globalCommentsCount"] = blog.get("commentsCount", 0)
@@ -234,7 +226,7 @@ async def ensure_indexes(db):
 
 
 async def load(db, refs, viewer, Blog):
-    """Index rows -> live story posts (status 0) as Blog.Info, in the same order."""
+    """Index rows to live story posts (status 0), same order."""
     refs = list(refs)
     skip = object()
 
@@ -266,7 +258,7 @@ async def community_mapping(db, blogs, viewer):
 
 
 async def global_page(db, query, start, size, viewer, Blog, exclude=None):
-    """Global index page (newest first), skipping the story the player already shows."""
+    """Global index page, newest first; skips the current story."""
     if exclude:
         query = {**query, "blogId": {"$ne": exclude}}
     refs = [
@@ -302,7 +294,7 @@ async def community_page(db, ndc, query, start, size, viewer, Blog, exclude=None
 
 
 async def liked_page(db, uid, start, size, viewer, Blog):
-    """Stories this member liked, newest first, across the communities that have stories."""
+    """Stories this member liked, newest first."""
     ndcs = await db.get(table="StoryIndex").distinct("ndcId")
     found = []
     for ndc in ndcs:

@@ -1,10 +1,9 @@
-import logging
-from helpers.database.mongo import Database
-from helpers.ws_outbox import enqueue, is_durable
 import json
-from typing import List, Optional
-from helpers.database.redis import get as get_redis
+import logging
 
+from helpers.database.mongo import Database
+from helpers.database.redis import get as get_redis
+from helpers.ws_outbox import enqueue, is_durable
 
 WS_CHANNEL_CMD = "ws:commands"
 
@@ -19,12 +18,9 @@ class ApiBroadcastType:
 
 
 async def send_ws_message(
-    message: dict, uids: Optional[List[str]] = None, type: int | None = None
+    message: dict, uids: list[str] | None = None, type: int | None = None
 ):
-    """
-    uids=None -> for all users
-    uids=[...] -> for selected
-    """
+    """uids=None broadcasts to all users; a list targets only those uids."""
     redis = get_redis()
     payload = {
         "message": message,
@@ -45,7 +41,7 @@ async def send_ws_message(
     except Exception as error:
         if not durable:
             raise
-        # Polling workers still deliver persisted events if Redis is unavailable.
+        # polling workers still deliver persisted events if Redis is down
         logging.getLogger("altamino").warning(
             "WS wake-up unavailable; event persisted (%s)", error.__class__.__name__
         )

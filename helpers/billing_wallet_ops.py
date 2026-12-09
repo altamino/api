@@ -1,7 +1,8 @@
 """Atomic wallet operations for Google Play. Standalone Mongo compatible."""
 
 import hashlib
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+
 from pymongo import ReturnDocument
 
 
@@ -10,7 +11,7 @@ def token_key(token):
 
 
 def iso():
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 async def apply_wallet(db, uid, token, kind, amount):
@@ -45,7 +46,7 @@ async def apply_wallet(db, uid, token, kind, amount):
     mark = doc["playWalletOps"][kind + "_" + key]
     if mark["amount"] != amount:
         raise RuntimeError("wallet operation mismatch")
-    # Retry-safe history entry. No purchase tokens in the history.
+    # retry-safe history entry. No purchase tokens in the history
     eid = "play_" + kind + "_" + key
     await db.get(table="CoinHistory").update_one(
         {"_id": eid},
@@ -77,8 +78,7 @@ async def apply_wallet(db, uid, token, kind, amount):
 async def reverse_void(db, item, coin, event_id):
     if not coin or coin.get("status") not in ("credited", "reversed"):
         return "not_credited"
-    # Full reversal only; legacy purchase rows granted one pack regardless of quantity.
-    # Partial refunds need verified quantity accounting, not guessed proportional deductions.
+    # full reversal only; partial refunds need verified quantity accounting
     if item.get("voidedQuantity") is not None:
         return "partial_review"
     if not coin.get("orderId") or coin["orderId"] != item.get("orderId"):

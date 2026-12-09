@@ -22,7 +22,7 @@ async def _body(request):
 @chat_persona.get("/x{ndcId}/s/chat-persona")
 @validauth_required
 async def my_personas(request: Request, ndcId: int = 0):
-    """Global: the whole library. Community: the ones usable there (everywhere + this community)."""
+    """Global: whole library. Community: usable there (everywhere + this community)."""
     db = await Database().init()
     try:
         uid = request.state.session["uid"]
@@ -64,7 +64,7 @@ async def get_persona(request: Request, personaId: str, ndcId: int = 0):
 @chat_persona.post("/x{ndcId}/s/chat-persona/{personaId}")
 @validauth_required
 async def save_persona(request: Request, personaId: str = None, ndcId: int = 0):
-    """Body may carry "ndcId": 0 = every community, or one community the author belongs to (default 0)."""
+    """Body ndcId: 0 = every community (default) or one the author belongs to."""
     db = await Database().init()
     try:
         uid = request.state.session["uid"]

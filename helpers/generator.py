@@ -5,10 +5,7 @@ from string import ascii_letters, digits
 
 
 class Generator:
-    """
-    Facade to provide quick access to generating tokens,
-    strings and bunch of other stuff.
-    """
+    """Facade for generating tokens, strings and ids."""
 
     VERBS = [
         "Abide",
@@ -3412,7 +3409,7 @@ class Generator:
 
     @staticmethod
     def RealString(length: int = 16) -> str:
-        # Used for short link codes: must be unpredictable, so use secrets, not random.
+        # short link codes must be unpredictable: use secrets, not random
         alphabet = ascii_letters + digits
         return "".join(secure_choice(alphabet) for _ in range(length))
 
@@ -3421,9 +3418,7 @@ class Generator:
         return token_urlsafe(length)
 
     @staticmethod
-    def Bytes(
-        length: int = 16, seed: int | float | str | bytes | bytearray | None = None
-    ):
+    def Bytes(length: int = 16, seed: float | str | bytes | bytearray | None = None):
         if seed:
             r = Random(seed)
             return bytes([r.randint(0, 255) for _ in range(length)])

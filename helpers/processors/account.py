@@ -1,14 +1,4 @@
-"""Short-lived cache of an account's status.
-
-A banned account must lose its live session immediately, but a Mongo lookup on
-every request is wasteful. The status is cached in Redis for a few seconds and
-the cache is invalidated whenever the status changes, so a ban takes effect on
-the next request without a database hit per call.
-
-The Redis read still costs one round trip per request, so status is also kept in
-process for a moment: one Valkey call per request becomes one per few seconds,
-and a ban/status change propagates within ``LOCAL_TTL`` seconds across workers.
-"""
+"""Account status cached briefly in Redis and in-process (invalidated on change) so bans propagate across workers."""
 
 import time
 
@@ -18,7 +8,7 @@ PREFIX = "acct_status:"
 TTL = 60
 BLOCKED = (9, 10)  # disabled, deleted
 
-# uid -> (value, expiry on time.monotonic()). Cleared on invalidate().
+# uid -> (value, expiry on time.monotonic()). Cleared on invalidate()
 LOCAL_TTL = 3.0
 _LOCAL: dict = {}
 

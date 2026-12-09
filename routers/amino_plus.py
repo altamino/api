@@ -1,11 +1,4 @@
-"""Amino+ paid with coins (MembershipFragment / product v2 in the 3.4 client; port of Kioraa amino-plus).
-
-The account flag stays global Users.isPaidSubscriber (read everywhere for A+ badges and store
-items). A coin subscription adds Users.aminoPlus {source: "coins", startedTime, expiresAt,
-autoRenew, lastRenewedAt}; helpers.renewals renews it or switches the flag off when it ends.
-Grants made by the team (isPaidSubscriber without a coin plan) are never touched. Real-money
-payments (paymentType 5, Google Play) are not configured and are refused without charging.
-"""
+"""Amino+ paid with coins: flag in Users.isPaidSubscriber, plan in Users.aminoPlus; team grants untouched."""
 
 from time import time as timestamp
 
@@ -337,7 +330,7 @@ async def latest_payment_context(request: Request, ndcId: int = 0):
 @amino_plus.post("/x{ndcId}/s/membership/product/pre-subscribe")
 @validauth_required
 async def pre_subscribe(request: Request, ndcId: int = 0):
-    """The phone asks before opening Google Play: allowed only when purchases can be confirmed."""
+    """Pre-Play check: allowed only when purchases can be confirmed."""
     if not google_play.configured():
         return Errors.InvalidRequest(0, lang=request.state.lang)
     return Base.Answer(
@@ -351,7 +344,7 @@ async def pre_subscribe(request: Request, ndcId: int = 0):
 
 
 async def _subscribe_play(request: Request, uid: str, data: dict, t1: float):
-    """Amino+ bought on Google Play (paymentType 5): granted from Google's answer for the purchase token."""
+    """Amino+ bought via Google Play (paymentType 5), granted from Google's answer."""
     global _play_indexed
     try:
         sku = data.get("sku", data.get("productId"))
@@ -434,7 +427,9 @@ async def _subscribe_play(request: Request, uid: str, data: dict, t1: float):
         if not info["acknowledged"]:
             try:
                 await google_play.acknowledge_subscription(sku, token)
-            except Exception as e:  # the phone acknowledges too; Google refunds only if nobody does in 3 days
+            except (
+                Exception
+            ) as e:  # phone also acks; Google refunds if nobody acks in 3 days
                 print(f"google play acknowledge uid={uid}: {e!r}")
         return Base.Answer(
             _status(await users.find_one({"id": uid})), spent_time=timestamp() - t1

@@ -1,23 +1,9 @@
-"""Bounded, retryable first-use indexes for community collections.
-
-Community databases (``x<n>``) are created on demand and never had their hot
-indexes provisioned automatically: a ``find_one({"id": ...})`` on ``Blogs`` /
-``Chats`` / ``Comments`` was a collection scan, and the reviewed ``Users``
-indexes (following/role/createdTime) only existed if the manual migration was
-run. This schedules the reviewed set in the background the first time a worker
-touches a collection, one build lane per event loop.
-
-Every index is plain (non-unique): partially populated or duplicate-heavy
-collections must never fail a build. Existing indexes are detected through
-``index_information()`` and skipped, so the work is idempotent across restarts
-and workers and cheap on the second touch.
-"""
+"""Bounded, retryable first-use indexes for community and global User collections."""
 
 import asyncio
 import time
 
-# Reviewed index set. Kept in sync with scripts/migrations/ensure_perf_indexes.py
-# (per-community part) plus the ``id``/feed indexes that were missing entirely.
+# reviewed set, kept in sync with ensure_perf_indexes.py
 COMMUNITY_INDEXES = {
     "Users": (
         ("perf_status_online_v1", [("id", 1), ("status", 1), ("onlineStatus", 1)]),
@@ -25,8 +11,7 @@ COMMUNITY_INDEXES = {
         ("perf_role_v1", [("role", 1)]),
         ("perf_recent_created_v1", [("createdTime", -1), ("id", 1)]),
     ),
-    # Content is almost always fetched by its custom ``id`` (not ``_id``) and
-    # listed newest-first, so these were full scans before.
+    # content is fetched by custom id, newest-first; these were full scans
     "Blogs": (
         ("perf_id_v1", [("id", 1)]),
         ("perf_created_v1", [("createdTime", -1), ("id", 1)]),
@@ -93,10 +78,23 @@ COMMUNITY_INDEXES = {
     ),
 }
 
-# The global ``Users`` database keeps only the profile composite; the extras
-# above are community-specific (following is per-community).
+# Global Users keeps only the profile composite; extras are community-specific.
 GLOBAL_USER_INDEXES = (
     ("perf_status_online_v1", [("id", 1), ("status", 1), ("onlineStatus", 1)]),
+    # One account per mailbox. Legacy rows in duplicate groups stay out of the
+    # backfill (see scripts/migrations/backfill_email_keys.py) and keep working
+    # through the regex fallback.
+    (
+        "users_email_key_unique",
+        [("emailKey", 1)],
+        {"unique": True, "partialFilterExpression": {"emailKey": {"$type": "string"}}},
+    ),
+    # A Google account may belong to at most one user.
+    (
+        "users_google_id_unique",
+        [("googleId", 1)],
+        {"unique": True, "partialFilterExpression": {"googleId": {"$type": "string"}}},
+    ),
 )
 
 _done = set()
@@ -143,16 +141,18 @@ def _schedule(collection, specs) -> None:
                     existing = await collection.index_information()
                 except Exception:
                     existing = {}
-                for name, raw_keys in specs:
+                for spec in specs:
+                    name, raw_keys = spec[0], spec[1]
+                    options = spec[2] if len(spec) > 2 else {}
                     keys = [tuple(pair) for pair in raw_keys]
-                    if name in existing or _covered(existing, keys):
+                    if name in existing or (not options and _covered(existing, keys)):
                         continue
                     try:
-                        await collection.create_index(keys, name=name)
+                        await collection.create_index(keys, name=name, **options)
                     except asyncio.CancelledError:
                         raise
                     except Exception:
-                        # Retry transient/conflicting builds later; never fail a request.
+                        # retry conflicting builds later; never fail a request
                         complete = False
             if complete:
                 if len(_done) >= 50000:

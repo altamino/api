@@ -2,9 +2,7 @@ from hashlib import blake2b
 
 
 class Blake:
-    """
-    Blake2b hash wrapper to easily hash data with optional key and salt.
-    """
+    """Blake2b hash wrapper with optional key and salt."""
 
     def __init__(
         self,

@@ -36,12 +36,7 @@ class __i18n_singleton:
                 self.errors.append(f"{lang}: {e}")
 
     def report(self):
-        """Log the load result once, from startup.
-
-        Loading stays silent on purpose: every worker imports this module, so
-        printing here would repeat the same lines once per process. Call
-        report() from a single place (the background-owner worker).
-        """
+        """Log the result once from startup; loading is silent because every worker imports this module, so call it once."""
         if self.missing:
             log.warning(
                 "i18n: no translation file for %s; falling back to English",
@@ -63,6 +58,12 @@ class __i18n_singleton:
         if lang_data is None:
             lang_data = self.data.get("en", {})
         result = _get_nested(lang_data, key)
+
+        # a file may translate only some keys; fall back to English per key
+        if (not isinstance(result, (str, list)) or not result) and lang != "en":
+            fallback = _get_nested(self.data.get("en", {}), key)
+            if isinstance(fallback, (str, list)) and fallback:
+                result = fallback
 
         if isinstance(result, list):
             return result

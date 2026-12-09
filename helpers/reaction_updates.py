@@ -1,10 +1,8 @@
-"""Ephemeral invalidations: no contents, recipient lists or viewer-relative selections.
+"""Ephemeral invalidations carry no content, recipients or viewers; only opted-in sockets get them; others use REST."""
 
-Only feature-opted-in WebSockets receive these. Offline clients recover their
-summaries from REST; old APKs retain their existing individual routes.
-"""
+import json
+import logging
 
-import json, logging
 from helpers.database.redis import get
 
 log = logging.getLogger(__name__)
@@ -24,5 +22,5 @@ async def invalidate_message(ndc, thread, message):
             ),
         )
     except Exception as exc:
-        # A PubSub outage must not turn a committed reaction into a failed mutation.
+        # a PubSub outage must not fail an already committed reaction
         log.warning("Reaction invalidation unavailable: %s", type(exc).__name__)

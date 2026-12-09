@@ -1,10 +1,8 @@
 import re
-from typing import Union
 
 from objects.types import OnlineStatus
 
 from .medialist import MediaList
-
 
 LEVEL_REPUTATION = {
     1: 0,
@@ -32,11 +30,11 @@ LEVEL_REPUTATION = {
 
 MOOD_STICKER = re.compile(
     r"e/(?:[0-9a-fA-F]{2}){1,32}"
-)  # a system emoji, as the app encodes it (hex of its UTF-8)
+)  # system emoji encoded by the app as hex UTF-8
 
 
 def mood_sticker(row, ndcId: int):
-    """The community mood as the app reads it: a system emoji, or the saved copy of a store/custom sticker."""
+    """Community mood: a system emoji or saved store/custom sticker copy."""
     value = row.get("moodStickerId") if ndcId else None
     if not isinstance(value, str):
         return None
@@ -89,7 +87,7 @@ class User:
             "nickname": row.get("nickname"),
             "mediaList": MediaList.List(row.get("mediaList")),
             "icon": row.get("icon"),
-            "securityLevel": 3,  # idk what is it
+            "securityLevel": 3,  # unknown
             "phoneNumber": None,
             "membership": None,
             "advancedSettings": {"analyticsEnabled": 0},
@@ -100,7 +98,7 @@ class User:
                 "adsFlags": 2147483647,  # change to hide ads
                 "adsLevel": 2,  # change to hide ads
                 "deviceInfo": {
-                    "lastClientType": 100  # i dont wanna store in memory that, its useless bro
+                    "lastClientType": 100  # not stored in memory; unused
                 },
                 "popupConfig": {
                     "ads": {"status": 0, "lastPopupTime": "1970-01-01T00:00:00Z"}
@@ -114,10 +112,7 @@ class User:
     def OwnNonSensetiveProfile(
         row, ndcId: int = 0, extensions: dict = {}, membershipStatus: int = 0
     ):
-        """
-        ndcId for another communities
-        triggerUserId is who triggered this shit
-        """
+        """Profile for another community; triggerUserId is the viewer."""
         ndcId = int(ndcId)
         iconFrame = row.get("iconFrame")
         if iconFrame is None:
@@ -140,22 +135,16 @@ class User:
             "ndcId": ndcId,  # 0 is global
             "isGlobal": ndcId == 0,
             "isBot": row.get("isBot", False),
-            "reputation": 0
-            if ndcId == 0
-            else row.get("reputation", 0),  # if ndcId == 0 else row["reputation"],
+            "reputation": 0 if ndcId == 0 else row.get("reputation", 0),
             "level": 0 if ndcId == 0 else get_level(row.get("reputation", 0)),
-            "mood": None,  # if ndcId == 0 else row["mood"],
+            "mood": None,
             "content": ((row.get("description") or "").strip()),
             "joinedCount": len(row["following"]),
             "followingStatus": 0,
             "membersCount": len(row["whoFollows"]),
             "storiesCount": 0,
-            "blogsCount": (
-                0 if ndcId else 0
-            ),  # [TODO] when communitues will be implemented do that
-            "postsCount": (
-                0 if ndcId else 0
-            ),  # [TODO] when communitues will be implemented do that
+            "blogsCount": (0 if ndcId else 0),  # TODO: fill when communities exist
+            "postsCount": (0 if ndcId else 0),  # TODO: fill when communities exist
             "backgroundColor": row.get("backgroundColor"),
             "extensions": {
                 "featuredType": row.get("featuredType", 0),
@@ -172,23 +161,20 @@ class User:
             }
             | extensions,
             "moodSticker": mood_sticker(row, ndcId),
-            "consecutiveCheckInDays": (
-                # None if ndcId == 0 else row["consecutiveDaysOfCheckIns"]
-                None
-            ),  # [TODO] when communitues will be implemented do that
+            "consecutiveCheckInDays": (None),  # TODO: fill when communities exist
             "onlineStatus": row.get("onlineStatus", OnlineStatus.OFFLINE),
             "isNicknameVerified": bool(row.get("isVerified", False)),
-            "verified": bool(len(row.get("tagList", []))),  # this fixes tagList! :D
+            "verified": bool(len(row.get("tagList", []))),  # keeps tagList working
             "notificationSubscriptionStatus": 0,
             "pushEnabled": True,
             "membershipStatus": membershipStatus,
-            "commentsCount": row.get("commentsCount", 0),  # !!!
+            "commentsCount": row.get("commentsCount", 0),
         }
 
     @staticmethod
     def OtherProfile(
         row,
-        triggerUserId: Union[str, None] = None,
+        triggerUserId: str | None = None,
         ndcId: int = 0,
         extensions: dict = {},
         membershipStatus: int | None = None,
@@ -246,13 +232,9 @@ class User:
             "joinedCount": len(row["whoFollows"]),
             "followingStatus": followingStatus,
             "membersCount": len(row["followers"]),
-            "storiesCount": 0,  # i will NOT implement stories, fuck them
-            "blogsCount": (
-                0 if ndcId else 0
-            ),  # [TODO] when communitues will be implemented do that
-            "postsCount": (
-                0 if ndcId else 0
-            ),  # [TODO] when communitues will be implemented do that
+            "storiesCount": 0,  # stories are not implemented
+            "blogsCount": (0 if ndcId else 0),  # TODO: fill when communities exist
+            "postsCount": (0 if ndcId else 0),  # TODO: fill when communities exist
             "extensions": {
                 "featuredType": row.get("featuredType", 0),
                 "tagList": row.get("tagList", []),
@@ -267,26 +249,22 @@ class User:
             }
             | extensions,
             "moodSticker": mood_sticker(row, ndcId),
-            "consecutiveCheckInDays": (
-                # None if ndcId == 0 else row["consecutiveDaysOfCheckIns"]
-                None
-            ),  # [TODO] when communitues will be implemented do that
+            "consecutiveCheckInDays": (None),  # TODO: fill when communities exist
             "onlineStatus": row.get("onlineStatus", OnlineStatus.OFFLINE),
             "isNicknameVerified": bool(row.get("isVerified", False)),
-            "verified": bool(len(row.get("tagList", []))),  # this fixes tagList! :D
+            "verified": bool(len(row.get("tagList", []))),  # keeps tagList working
             "notificationSubscriptionStatus": 0,
             "pushEnabled": True,
             "membershipStatus": membershipStatus,
             "commentsCount": row.get("commentsCount", 0),
         }
 
-    # [NOTE] onlineStatus : 1 when online, 2 when not
-    # [NOTE] allowance : 1 when all, 2 when followers, 3 if not at all
+    # onlineStatus 1=online 2=offline; allowance 1=all 2=followers 3=none
     @staticmethod
     def GetUserInfo(
         row,
         ndcId: int = 0,
-        triggerUserId: Union[str, None] = None,
+        triggerUserId: str | None = None,
         extensions: dict = {},
         membershipStatus: int | None = None,
     ):
@@ -344,13 +322,9 @@ class User:
             "joinedCount": len(row["following"]),
             "followingStatus": followingStatus,
             "membersCount": len(row["whoFollows"]),
-            "storiesCount": 0,  # i will NOT implement stories, fuck them
-            "blogsCount": (
-                0 if ndcId else 0
-            ),  # [TODO] when communitues will be implemented do that
-            "postsCount": (
-                0 if ndcId else 0
-            ),  # [TODO] when communitues will be implemented do that
+            "storiesCount": 0,  # stories are not implemented
+            "blogsCount": (0 if ndcId else 0),  # TODO: fill when communities exist
+            "postsCount": (0 if ndcId else 0),  # TODO: fill when communities exist
             "extensions": {
                 "featuredType": row.get("featuredType", 0),
                 "tagList": row.get("tagList", []),
@@ -360,7 +334,7 @@ class User:
                 "privilegeOfChatInviteRequest": row["allowanceWriteToPM"],
                 "coverAnimation": "none",
                 "deviceInfo": {
-                    "lastClientType": 100  # [TODO]: WTF IS LAST CLIENT TYPE WHY THEY SAVE IT AND GIVE IT TO RANDOM USER WHAT THE ACTUAL FUCK BRO
+                    "lastClientType": 100  # TODO: lastClientType is sent to random users
                 },
                 "contentLanguage": row.get("lang", "en"),
                 "style": {
@@ -375,10 +349,10 @@ class User:
             | extensions,
             "consecutiveCheckInDays": (
                 None if ndcId == 0 else row.get("consecutiveCheckInDays", 0)
-            ),  # [TODO] when communitues will be implemented do that
+            ),  # TODO: fill when communities exist
             "onlineStatus": row.get("onlineStatus", OnlineStatus.OFFLINE),
             "isNicknameVerified": bool(row.get("isVerified", False)),
-            "verified": bool(len(row.get("tagList", []))),  # this fixes tagList! :D
+            "verified": bool(len(row.get("tagList", []))),  # keeps tagList working
             "notificationSubscriptionStatus": 0,
             "pushEnabled": True,
             "membershipStatus": followingStatus,
@@ -386,5 +360,5 @@ class User:
             "itemsCount": len(row.get("purchasedItems", {}).get("frames", []))
             + len(row.get("purchasedItems", {}).get("bubbles", [])),
             "visitPrivacy": 1,
-            "visitorsCount": 0,  # [TODO]: make visitors count as var in table and do smart count
+            "visitorsCount": 0,  # TODO: store a real visitors count
         }

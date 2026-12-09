@@ -1,7 +1,7 @@
-"""Per-reader pins and scoped recent-chat resolution using existing Mongo data."""
+"""Per-reader pins and scoped recent-chat resolution over existing Mongo data."""
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import UUID
 
 
@@ -84,7 +84,7 @@ async def set_pin(db, uid, ndc_id, thread_id, pinned):
                 "ndcId": ndc_id,
                 "threadId": thread_id,
                 "isPinned": pinned,
-                "updatedAt": datetime.now(timezone.utc),
+                "updatedAt": datetime.now(UTC),
             }
         },
         upsert=True,
@@ -95,9 +95,7 @@ async def set_pin(db, uid, ndc_id, thread_id, pinned):
 def activity_ms(row):
     value = row.get("lastMessageTimestamp", row.get("timestamp", 0))
     if isinstance(value, datetime):
-        return int(
-            value.replace(tzinfo=value.tzinfo or timezone.utc).timestamp() * 1000
-        )
+        return int(value.replace(tzinfo=value.tzinfo or UTC).timestamp() * 1000)
     try:
         return int(value or 0)
     except (ValueError, TypeError):
@@ -118,7 +116,7 @@ async def recent_rows(
             if stop_ms is not None:
                 query["lastMessageTimestamp"] = {"$lt": stop_ms}
             pins = await pin_ids(db, uid, ndc)
-            # Fetch all pins separately so a quiet pinned room survives pagination.
+            # fetch pins separately so quiet pinned rooms survive pagination
             rows = [
                 r
                 async for r in db.get(f"x{ndc}", "Chats")

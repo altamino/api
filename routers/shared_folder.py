@@ -489,7 +489,7 @@ async def delete_folder(request: Request, ndcId: int, folderId: str):
             return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
         if not await _owner_or_staff(db, ndcId, uid, row.get("authorId")):
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
-        # The album goes away; its photos stay in the shared folder.
+        # folder is hidden; its files stay in the shared folder
         await table.update_one(
             {"folderId": folderId}, {"$set": {"status": 9, "modifiedTime": now_iso()}}
         )
@@ -559,7 +559,7 @@ async def change_folder_files(request: Request, ndcId: int, folderId: str):
         row = await table.find_one({"folderId": folderId, "status": 0})
         if not row:
             return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
-        # Changing someone else's album needs the same owner/staff right as editing it.
+        # editing another's album needs owner/staff rights, same as edit
         if not await _owner_or_staff(db, ndcId, uid, row.get("authorId")):
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
         if action == "remove":

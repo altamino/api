@@ -1,25 +1,20 @@
-"""Saved posts (FeedHelper / BookmarkAdapter, APK 3.4).
-
-POST /bookmark {objectType, objectId}; DELETE /bookmark/{objectId};
-GET /bookmark -> bookmarkList [{refObjectId, refObjectType, refObject, bookmarkedTime}].
-Private to the reader; a removed or no longer visible post is listed with refObject null.
-"""
+"""Saved posts (FeedHelper); private per reader, hidden ones keep null ref."""
 
 from time import time as timestamp
 
 from fastapi import APIRouter, Request
 from pymongo import DESCENDING
 
-from helpers.routers.cachable import CachableRoute
 from helpers.community_access import is_member, now_iso, page, paging
 from helpers.database.mongo import Database
 from helpers.decorators.validauth import validauth_required
 from helpers.fan_access import can_read_fan_content
+from helpers.routers.cachable import CachableRoute
 from objects import Base, Blog, Errors
 
 bookmarks = APIRouter()
 bookmarks.route_class = CachableRoute
-POST_TYPES = (1, 2)  # blog, wiki entry (both stored in Blogs)
+POST_TYPES = (1, 2)  # blog, wiki entry (both in Blogs)
 
 
 async def _visible_post(db, ndcId: int, objectId: str, uid: str):
@@ -73,7 +68,7 @@ async def remove_bookmark(request: Request, objectId: str, ndcId: int = 0):
         query["ndcId"] = ndcId
     db = await Database().init()
     try:
-        # Removal works even after the original post was hidden or deleted.
+        # removal still works after the post is hidden/deleted
         await db.get(table="Bookmarks").delete_many(query)
         return Base.Answer(spent_time=timestamp() - t1)
     finally:

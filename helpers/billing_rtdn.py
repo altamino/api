@@ -1,11 +1,19 @@
 """Optional authenticated Cloud Pub/Sub pull for Play RTDN; no public webhook."""
 
-import asyncio, base64, json, logging, os, re, time
+import asyncio
+import base64
+import json
+import logging
+import os
+import re
+import time
+
 import httpx
 from google.auth import crypt, jwt
+
 from helpers import google_play as play
+from helpers.billing_audit import digest, event, now, sweep_once
 from helpers.database.mongo import Database
-from helpers.billing_audit import event, digest, now, sweep_once
 
 log = logging.getLogger(__name__)
 SUB = os.environ.get("GOOGLE_PLAY_RTDN_SUBSCRIPTION", "")
@@ -75,7 +83,7 @@ async def process(db, wrapped):
             "severity": "info",
         },
     )
-    # Make matching registered purchases due for checking. The Google API remains authoritative.
+    # mark matching purchases for audit; the Google API stays authoritative
     if isinstance(token, str) and token:
         for table in ("GooglePlayPurchases", "GooglePlaySubscriptions"):
             await db.get(table=table).update_one(

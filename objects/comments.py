@@ -1,12 +1,11 @@
-from .user import User
-from .medialist import MediaList
 from services.store import StoreService
+
+from .medialist import MediaList
+from .user import User
 
 
 async def _author(xndcid_users, uid):
-    """Commenters with no row in this community used to come back as {} and GetUserInfo broke the whole
-    comment list (KeyError 'id'). Only the community profile is ever shown: with no row, a blank
-    placeholder (nothing from the global account)."""
+    """Commenters with no community row get a blank placeholder, never the global account, avoiding the KeyError 'id'."""
     row = await xndcid_users.find_one({"id": uid})
     if row and row.get("id"):
         return row

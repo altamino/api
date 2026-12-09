@@ -1,14 +1,12 @@
 """Native detail lists backed by valid, visible live activity leases."""
 
-import json
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Request
 
 from helpers.database.mongo import Database
-from helpers.database.redis import get as get_redis
 from helpers.follow_state import project_profiles
 from helpers.functions import calculate_page_tokens, parse_page_token
 from helpers.live_activity import LiveReader
@@ -47,23 +45,14 @@ async def _groups(db, ndc, viewer, kind):
     groups = defaultdict(set)
     visibility = {}
     foreground = {}
-    async for key in get_redis().scan_iter(match=f"x{ndc}:activity:*", count=2048):
-        raw = await get_redis().get(key)
-        try:
-            entry = json.loads(raw) if raw else {}
-        except (TypeError, ValueError):
-            continue
+    from helpers.presence_index import activity
+
+    for entry in await activity(ndc):
         uid, path, actions = (
             entry.get("uid"),
             entry.get("path"),
             entry.get("actions", []),
         )
-        if (
-            not entry.get("visible")
-            or not isinstance(uid, str)
-            or not isinstance(path, str)
-        ):
-            continue
         if kind == "pages":
             match = "Browsing" in actions and path in PAGE_URLS
         elif kind == "blogs":
@@ -110,7 +99,7 @@ async def _groups(db, ndc, viewer, kind):
             "public-vv-chats": [3, 4],
             "public-watching-videos": [5],
         }[kind]
-        threshold = datetime.now(timezone.utc) - timedelta(seconds=90)
+        threshold = datetime.now(UTC) - timedelta(seconds=90)
         async for state in db.get(table="WsChannelState").find(
             {
                 "ndcId": ndc,
@@ -124,7 +113,7 @@ async def _groups(db, ndc, viewer, kind):
                 if (
                     not uid
                     or not isinstance(seen, datetime)
-                    or seen.replace(tzinfo=seen.tzinfo or timezone.utc) <= threshold
+                    or seen.replace(tzinfo=seen.tzinfo or UTC) <= threshold
                 ):
                     continue
                 try:
@@ -151,9 +140,7 @@ async def content_detail(
     start = parse_page_token(pageToken, start)
     if ndcId < 0 or start < 0 or not 1 <= size <= 100:
         return Errors.InvalidRequest()
-    # The native Global RecommendedChatList requests /g/s/live-layer/public-chats.
-    # x0 contains only global threads; visible public live rooms are spread over
-    # all discoverable communities, with explicit per-room privacy checks.
+    # global public-chats spans all communities; use the dedicated helper
     if ndcId == 0 and kind == "public-chats":
         from helpers.global_chat_recommendations import global_public_chats
 

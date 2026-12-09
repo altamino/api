@@ -1,4 +1,4 @@
-"""Shared checks for the community feature routers (catalog, shared folder, flags, fan clubs...)."""
+"""Shared checks for community feature routers (catalog, folders, flags, fan clubs)."""
 
 from datetime import UTC, datetime
 
@@ -21,7 +21,7 @@ def paging(start: int, size: int, items: list) -> dict:
 
 
 async def is_member(db, ndcId: int, uid: str | None) -> bool:
-    """Active member of the community (or its agent); global scope only needs an account."""
+    """Active member or agent; global scope needs only an account."""
     if not uid:
         return False
     if ndcId == 0:
@@ -36,7 +36,7 @@ async def is_member(db, ndcId: int, uid: str | None) -> bool:
 
 
 async def staff_level(db, ndcId: int, uid: str | None) -> int:
-    """0 = no staff rights; 1 curator; 2 leader/agent; 3 global staff (same scale as moderation)."""
+    """0 none; 1 curator; 2 leader/agent; 3 global staff (moderation scale)."""
     if not uid:
         return 0
     from routers.moderation_tools import check_rights
@@ -74,10 +74,8 @@ def module_config(community: dict | None, name: str) -> dict:
 
 
 async def pending_staff_counts(db, ndcId: int, uid: str | None) -> dict:
-    """communityGeneralCheckResult: red dots of the side menu (Flag Center, wiki submissions).
-    Only staff get numbers; everybody else sees zeros."""
-    # pendingShareRequestCountMapping must stay null: the 3.4 client unboxes map.get(114) whenever
-    # the map exists, and an empty map crashes it on entering the community.
+    """communityGeneralCheckResult side-menu red dots; only staff see counts."""
+    # keep pendingShareRequestCountMapping null; client crashes on empty map
     result = {
         "pendingFlagCount": 0,
         "pendingKnowledgeBaseRequestCount": 0,

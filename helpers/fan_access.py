@@ -1,4 +1,4 @@
-"""Fan club access: subscribers-only posts belong to one creator inside one community."""
+"""Fan club access: subscribers-only posts belong to one creator in a community."""
 
 from datetime import UTC, datetime
 
@@ -49,7 +49,7 @@ async def can_read_fan_content(
 
 
 async def can_use_fans_chat(db, ndcId: int, chat: dict | None, uid: str | None) -> bool:
-    """Fans-only chats: host, co-hosts, staff and active subscribers of the host's club."""
+    """Fans-only chats: host, co-hosts, staff, and the host's active subscribers."""
     if not chat or not chat.get("fansOnly"):
         return True
     if uid and (uid == chat.get("hostId") or uid in (chat.get("cohostsIds") or [])):

@@ -1,11 +1,12 @@
-"""Pure, bounded, explainable community discovery signals. No network or user tracking."""
+"""Pure, bounded, explainable discovery signals; no network or tracking."""
 
 import hashlib
 import math
 import re
 import unicodedata
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from urllib.parse import urlsplit
+
 from helpers.community_ranking_config import CONFIG
 
 
@@ -103,7 +104,7 @@ def completeness(row, defaults=None):
     theme = 0.7 * custom_theme + 0.3 * custom_color
     name = normalize(row.get("name", ""))
     nt = name.split()
-    # No emoji/style bonus, no language-dependent judgement of originality.
+    # no emoji/style bonus, no language-specific originality
     name_score = min(1, len(name.replace(" ", "")) / 4) if name else 0
     if name and len(set(name.replace(" ", ""))) < 2:
         name_score *= 0.25
@@ -123,7 +124,7 @@ def completeness(row, defaults=None):
     description = min(1, unique / 25) * min(1, len(text) / 120)
     if words:
         description *= min(1, unique / max(1, len(words) * 0.45))
-    # Organization uses presentation text distinct from the description/media signals.
+    # organization uses text distinct from description/media signals
     tagline = normalize(row.get("tagline", ""))
     guideline = normalize(row.get("guideline", ""))
     organization = 0.5 * (len(tagline) >= 5 and tagline != name) + 0.5 * (
@@ -143,7 +144,7 @@ def completeness(row, defaults=None):
 
 
 def score(row, metrics, history=None, defaults=None, now=None):
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     h = history or {}
     total = max(0, number(row.get("membersCount")))
     heat = clamp(metrics.get("heat"))
@@ -156,7 +157,7 @@ def score(row, metrics, history=None, defaults=None, now=None):
     recent = daily[:7]
     prev = daily[7:]
     distinct = max(0, number(metrics.get("participants7")))
-    # Continuous shrinkage, never a minimum membership gate.
+    # continuous shrinkage, never a minimum membership gate
     confidence = distinct / (distinct + CONFIG.confidence_prior)
     active_days = sum(x > 0 for x in recent) / 7
     last = next((i for i, v in enumerate(daily) if v > 0), 14)
@@ -166,14 +167,14 @@ def score(row, metrics, history=None, defaults=None, now=None):
     prior_mean = sum(recent[3:]) / 4
     trend = clamp((recent_mean - prior_mean) / (prior_mean + 3), -1, 1)
     concentration = clamp(metrics.get("topTimeShare"))
-    # A single reported-time source has bounded influence, no permanent fraud label.
+    # reported time has bounded influence, no permanent label
     trust = 0.65 + 0.35 * confidence
     if concentration > 0.7 and distinct >= 3:
         trust *= 1 - 0.3 * (concentration - 0.7) / 0.3
     vitality = heat * sustained * recency * trust
     authors = max(0, number(metrics.get("postAuthors7")))
     posts = max(0, number(metrics.get("cappedPosts7")))
-    # Independent, deduplicated public content, not the activeTime already in heat.
+    # independent deduplicated public content, not activeTime
     engagement = (1 - math.exp(-authors / CONFIG.engagement_authors_scale)) * 0.75 + (
         1 - math.exp(-posts / CONFIG.engagement_posts_scale)
     ) * 0.25
@@ -190,7 +191,7 @@ def score(row, metrics, history=None, defaults=None, now=None):
     elapsed = number(h.get("elapsedDays"))
     growth = None
     if old_count >= 0 and elapsed >= CONFIG.growth_min_days:
-        # Prior of 50 members bounds small percentage spikes; do not extrapolate missing history.
+        # prior of 50 members bounds spikes; don't extrapolate missing history
         growth = clamp(
             (total - old_count)
             / (old_count + CONFIG.growth_prior_members)
@@ -219,7 +220,7 @@ def score(row, metrics, history=None, defaults=None, now=None):
         emerging=emerging,
     )
     base = 100 * sum(CONFIG.weights[k] * v for k, v in parts.items())
-    # Presentation and historic size cannot buy a high rank without current vitality.
+    # presentation/history can't buy a high rank without current vitality
     activity_gate = 0.20 + 0.80 * max(vitality, engagement * 0.8)
     general = base * activity_gate
     phase = (

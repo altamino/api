@@ -1,10 +1,4 @@
-"""Audio container detection and duration, without external tools.
-
-Voice notes arrive either as raw ADTS AAC (`.aac`) or as an MP4/M4A container
-(`.m4a`). mutagen reads ADTS fine but loses the track in some M4A files (a `meta`
-box breaks its atom walk), so MP4 duration is read straight from the `mdhd` box
-of the `soun` track, reusing the box parser from helpers.chat_video.
-"""
+"""Audio container detection and duration without external tools; supports raw ADTS AAC and MP4/M4A via mdhd box."""
 
 import struct
 from io import BytesIO
@@ -14,7 +8,7 @@ from mutagen.aac import AAC
 
 from helpers.chat_video import _boxes
 
-# ADTS sampling frequencies by sampling_frequency_index.
+# ADTS sampling frequencies by sampling_frequency_index
 _ADTS_FREQS = [
     96000,
     88200,
@@ -36,8 +30,7 @@ def detect_audio(head: bytes):
     """Return (extension, content_type) from the first bytes, or None."""
     if not isinstance(head, (bytes, bytearray)) or len(head) < 4:
         return None
-    # ADTS AAC: syncword 0xFFF with layer bits 00. Must be checked before MP3,
-    # because the MP3 test (0xFF 0xEx) also matches ADTS (0xFF 0xF1/0xF9).
+    # ADTS AAC first: the MP3 test also matches ADTS frames
     if head[0] == 0xFF and (head[1] & 0xF6) == 0xF0:
         return ".aac", "audio/aac"
     if head[4:8] == b"ftyp":

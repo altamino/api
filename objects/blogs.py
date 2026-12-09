@@ -1,5 +1,4 @@
-from datetime import datetime, timedelta, timezone
-from typing import Union
+from datetime import UTC, datetime, timedelta
 
 from helpers import stories
 from services.store import StoreService
@@ -13,7 +12,7 @@ def compute_poll_end_time(data: dict) -> str | None:
     poll_duration = data.get("pollDuration")
     if not poll_timestamp or not poll_duration:
         return None
-    # A legacy/poisoned document may hold a non-number here; never 500 the feed.
+    # non-number from legacy/poisoned docs; never 500 the feed
     if type(poll_timestamp) not in (int, float) or type(poll_duration) not in (
         int,
         float,
@@ -21,12 +20,12 @@ def compute_poll_end_time(data: dict) -> str | None:
         return None
 
     try:
-        start = datetime.fromtimestamp(poll_timestamp / 1000, timezone.utc)
+        start = datetime.fromtimestamp(poll_timestamp / 1000, UTC)
         end = start + timedelta(days=poll_duration)
     except (TypeError, ValueError, OverflowError, OSError):
         return None
 
-    if end <= datetime.now(timezone.utc):
+    if end <= datetime.now(UTC):
         return None
 
     return end.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -83,7 +82,7 @@ class Blog:
         blogId: str | dict,
         connection,
         ndcId: int = 0,
-        trigger_uid: Union[str, None] = None,
+        trigger_uid: str | None = None,
         xndc_users=None,
         comment_counts=None,
         frame_cache=None,
@@ -138,13 +137,13 @@ class Blog:
 
         extensions = data.get("extensions", {})
 
-        # --- QUIZ ---
+        # quiz
         quiz_extra = {}
         if data["blogType"] == 6:  # BlogType.Quiz
             quiz_results = data.get("quizResults", {})
             user_result = quiz_results.get(trigger_uid) if trigger_uid else None
             is_author = trigger_uid is not None and trigger_uid == data.get("authorId")
-            # Ð¾Ñ‚Ð²ÐµÑ‚Ñ‹ Ð²Ð¸Ð´Ð½Ñ‹ Ð°Ð²Ñ‚Ð¾Ñ€Ñƒ Ð¸ Ñ‚ÐµÐ¼, ÐºÑ‚Ð¾ ÑƒÐ¶Ðµ Ð¿Ñ€Ð¾ÑˆÑ‘Ð» ÐºÐ²Ð¸Ð· Ð² normal-Ñ€ÐµÐ¶Ð¸Ð¼Ðµ
+            # ответы видны автору и прошедшим квиз в normal-режиме
             can_see_answers = is_author or bool(
                 user_result and user_result.get("normal", {}).get("isFinished")
             )
@@ -223,7 +222,7 @@ class Blog:
                 }
                 | extensions,
                 "mediaList": MediaList.List(data.get("mediaList", [])),
-                # Native global interaction reads these fields after refresh.
+                # native global interaction reads these after refresh
                 "globalVotesCount": len(data.get("upvote", []))
                 - len(data.get("downvote", []))
                 if ndcId == 0

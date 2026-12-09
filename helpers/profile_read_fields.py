@@ -1,5 +1,4 @@
-# Fields consumed by User.GetUserInfo, OwnNonSensetiveProfile and mood_sticker.
-# These are page DTO reads, not authorization or mutation projections.
+# fields read by user/profile/mood DTOs, not auth
 OWN_FIELDS = {
     k: 1
     for k in (

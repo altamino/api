@@ -1,10 +1,10 @@
-"""Profile visit log. One row per (community, owner, visitor) holding the latest visit; owners keep
-their last-check time so 'new visitors' can be counted. Kept in the global DB so the cross-community
-summary is a single query. Old rows fall out after RETENTION."""
+"""Profile visit log: latest visit per (community, owner, visitor)."""
 
 from datetime import UTC, datetime, timedelta
 
 from pymongo import DESCENDING
+
+from helpers.database.redis import get as get_redis
 
 CAPACITY = 100
 RETENTION = timedelta(days=30)
@@ -45,9 +45,17 @@ async def _ensure_indexes(db):
 
 
 async def record(db, ndcId: int, owner: str, visitor: str):
-    """Called when `visitor` opens `owner`'s profile. Never fails the profile request."""
+    """Record a profile visit; never fails the profile request."""
     if not owner or not visitor or owner == visitor:
         return
+    # one upsert per visitor per minute is enough for a latest-visit log
+    try:
+        if not await get_redis().set(
+            f"visit:{ndcId}:{owner}:{visitor}", "1", ex=60, nx=True
+        ):
+            return
+    except Exception:
+        pass  # Redis unavailable: fall through and record in Mongo
     try:
         await _ensure_indexes(db)
         await _visits(db).update_one(
@@ -117,7 +125,7 @@ async def counts(db, ndcId: int, owner: str):
 
 
 async def unseen_by_community(db, owner: str):
-    """[{ndcId, count, latest}] of communities with visits after their last check."""
+    """[{ndcId, count, latest}] communities with new visits since last check."""
     checks = {
         c["ndcId"]: c.get("checkedAt") async for c in _checks(db).find({"owner": owner})
     }

@@ -2,8 +2,8 @@
 
 from helpers import plus_frames
 from helpers.store import apply_ownership, build_avatar_frame_icon
-from services.store import StoreService
 from objects.types.store import StoreItemType
+from services.store import StoreService
 
 
 async def attach_frames(db, ndc_id, rows):
@@ -36,7 +36,7 @@ async def attach_frames(db, ndc_id, rows):
             own = owners.get((row["id"], frame_id))
             own_map = {frame_id: own} if own is not None else {}
             if frame_id == plus_frames.INVISIBLE_FRAME_ID:
-                # Retain the original fresh A+ entitlement check and fallback.
+                # keep the fresh A+ entitlement check and fallback
                 own_map = await StoreService(db, row["id"], ndc_id)._with_plus_frame(
                     own_map
                 )

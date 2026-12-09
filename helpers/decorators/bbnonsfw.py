@@ -58,8 +58,6 @@ def shrink_image_data_if_needed(
         print(f"Error shrinking image: {e}")
         return image_data
 
-    # if isinstance(image_bytes, str):
-    #    return image_bytes
     return b64encode(image_bytes).decode()
 
 
@@ -84,7 +82,7 @@ def _validated_nsfw_score(answer):
 
 
 async def bbnonsfw_manual_check(image: str | bytes) -> bool:
-    """Return a verdict only after a valid scanner response, with bounded retry."""
+    """Verdict only from a valid scanner response, with bounded retry."""
     if not Config.ENABLE_BBNONSFW:
         return False
     if isinstance(image, bytes):
@@ -122,9 +120,9 @@ async def bbnonsfw_manual_check(image: str | bytes) -> bool:
                 reason = "invalid_response"
             if attempt == 0:
                 await asyncio.sleep(0.2)
-    # Never include the image, request, endpoint, credentials or response body in logs.
+    # never log the image, request, credentials or response body
     logging.getLogger("altamino").warning("Image analysis unavailable (%s)", reason)
-    raise ModerationUnavailable(reason)  # IS THAT THE BITE OF 87?! O_O
+    raise ModerationUnavailable(reason)
 
 
 def bbnonsfw(
@@ -140,8 +138,7 @@ def bbnonsfw(
             request = kwargs.get("request")
             if target == "body":
                 body = await request.body()
-                # Size is checked before base64 and before the external moderation
-                # call, so an oversized upload is never buffered twice or sent out.
+                # check size first, before base64 and the external call
                 limit = (
                     body_limit(request, body, kwargs.get("target", ""))
                     if body_limit is not None

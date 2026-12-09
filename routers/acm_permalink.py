@@ -1,13 +1,15 @@
-"""First-party permalink previews and verified community-scoped broadcast links."""
+"""Permalink previews and verified community-scoped broadcast links."""
 
 import re
 from html import escape
 from urllib.parse import urlsplit
+
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
+
+from helpers.community_access import is_member
 from helpers.database.mongo import Database
 from helpers.processors.session import SessionProcessor
-from helpers.community_access import is_member
 
 router = APIRouter()
 HOSTS = {"altamino.top", "www.altamino.top", "service.altamino.top"}
@@ -232,8 +234,7 @@ async def permalink_preview(
         if not target:
             return render("Link unavailable", status=404)
         ndc, kind, obj, community, canonical = target
-        # A logged-in active member can preview their community content.
-        # Without membership expose only a public community's own listing metadata.
+        # members preview their content; others get public metadata only
         if ndc == 0 and kind == "announcement":
             return render(
                 obj.get("title") or "AltAmino",

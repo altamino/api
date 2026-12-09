@@ -4,9 +4,7 @@ from helpers.config import Config
 
 
 class _Ferret:
-    """
-    Fernet encryption facade singleton.
-    """
+    """Fernet encryption facade singleton."""
 
     def __init__(self, key: bytes | str | None = None):
         if key is None:
@@ -22,14 +20,12 @@ class _Ferret:
             data = data.encode("utf-8")
         return self._fernet.encrypt(data)
 
-    # alias for encrypt
     def encode(self, data: bytes | str) -> bytes:
         return self.encrypt(data)
 
     def decrypt(self, data: bytes) -> bytes:
         return self._fernet.decrypt(data)
 
-    # alias for decrypt
     def decode(self, data: bytes) -> bytes:
         return self.decrypt(data)
 

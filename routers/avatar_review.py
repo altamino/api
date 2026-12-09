@@ -1,4 +1,4 @@
-"""Bounded, staff-only duplicate-avatar review; never an account identity verdict."""
+"""Bounded, staff-only duplicate-avatar review; not an identity verdict."""
 
 import asyncio
 import hashlib
@@ -29,7 +29,7 @@ MAX_BYTES = 2 * 1024 * 1024
 MAX_ACCOUNTS = 20000
 MAX_GROUPS = 100
 MAX_MEMBERS = 20
-KEY = re.compile(r"[A-Za-z0-9]{64}\.(?:jpe?g|png|gif|webp|bmp|heic)", re.I)
+KEY = re.compile(r"[A-Za-z0-9]{64}\.(?:jpe?g|png|gif|webp|bmp|heic)", re.IGNORECASE)
 
 
 def object_key(url):
@@ -44,7 +44,7 @@ def object_key(url):
             return None
         key = u.path[len(prefix) :]
         folder = Config.S3_IMAGES_FOLDER
-        name = key[len(folder) :] if key.startswith(folder) else key
+        name = key.removeprefix(folder)
         return key if KEY.fullmatch(name) else None
     except ValueError:
         return None
@@ -91,7 +91,7 @@ def make_groups(rows, hashes, now):
         recent = sum(t >= now - timedelta(days=7) for t in times)
         names = len({str(r.get("nickname") or "").casefold() for r in members})
         distinct_files = len({r["_avatarKey"] for r in members})
-        # Duplicate images are common. Prioritize rapid registrations, not identity assumptions.
+        # duplicate images are common; prioritize rapid signups, not identity
         priority = (
             "review_first"
             if peak >= 3 and recent >= 3 and names >= 2
@@ -136,7 +136,7 @@ def make_groups(rows, hashes, now):
 async def scan_once(db, hash_budget=BATCH):
     now = datetime.now(UTC)
     users = db.get(table="Users")
-    # Latest first; no private data, community profiles or remote HTTP fetches.
+    # latest first; no private data, community profiles or remote fetches
     rows = (
         await users.find(
             {"status": 0, "icon": {"$type": "string"}},
@@ -185,7 +185,7 @@ async def scan_once(db, hash_budget=BATCH):
                     if digest:
                         hashes[k] = digest
                 except Exception as e:
-                    # A missing object must not block the rest; retry later. Never log URLs or content.
+                    # missing object: retry later. Never log URLs/content
                     await cache.replace_one(
                         {"_id": k},
                         {"_id": k, "hash": None, "expiresAt": now + timedelta(hours=6)},
@@ -272,9 +272,7 @@ async def duplicate_avatars(request: Request):
     return response
 
 
-# Targeted account review based on existing first-party registration records.
-# Client supplied IDs are not hardware attestation; shared devices are possible.
-# Do not expose raw identifiers, push tokens, network addresses or emails.
+# first-party devices only; never expose raw ids, tokens or emails
 MAX_INSTALLATIONS = 12
 MAX_DEVICE_ROWS = 100
 MAX_SHARED_ACCOUNTS = 20

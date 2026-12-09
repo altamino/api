@@ -4,8 +4,6 @@ from datetime import UTC, datetime
 from helpers.chat_media_metadata import preview_content, public_extensions
 from helpers.chat_preferences import is_pinned
 
-# import sys
-# sys.path.append('../')
 from helpers.database.mongo import Database
 from helpers.store import build_chat_bubble_object
 from services.store import StoreService
@@ -103,8 +101,7 @@ class Chat:
         extensions = public_extensions(
             data.get("extensions"), data.get("messageType"), data.get("mediaType", 0)
         )
-        # Quotes are always rebuilt from this thread's stored message. Never trust
-        # an embedded client-supplied object or recursively expand quote chains.
+        # rebuild quotes from the stored message; never trust client objects
         extensions.pop("replyMessage", None)
         reply_id = extensions.get("replyMessageId")
         if (
@@ -136,8 +133,7 @@ class Chat:
             extensions.pop("replyMessageId", None)
 
         xndc_data = await xndc_users.find_one({"id": data["authorId"]}) or {}
-        # Staff announcements can originate outside local membership. Use the
-        # sender's actual global public profile; never fabricate a local role.
+        # staff posts may come from outside; use the sender's real global profile
         if (
             not xndc_data
         ):  # Project Team senders and members who already left the community
@@ -152,7 +148,7 @@ class Chat:
                         await db.get(table="Users").find_one({"id": data["authorId"]})
                         or {}
                     )
-                # Preserve historical messages if the sender's profile was deleted.
+                # preserve historical messages if the sender's profile was deleted
                 if not team_message:
                     xndc_data = {
                         k: v for k, v in xndc_data.items() if k not in ("role", "_id")
@@ -255,8 +251,7 @@ class Chat:
             "isHidden": False,
             "mediaValue": data.get("mediaValue"),
         }
-        # Preserve only our validated presentation fields in the thread summary;
-        # do not start exposing every arbitrary extension via this short DTO.
+        # expose validated presentation fields only, not arbitrary extensions
         metadata = public_extensions(
             data.get("extensions"), data.get("messageType"), data.get("mediaType", 0)
         )
@@ -347,7 +342,7 @@ class Chat:
                 print("Can't get message for chat:", e)
                 return Chat.BoilerplateMessage
 
-        # last message and host are independent: fetch them together.
+        # last message and host are independent: fetch both together
         message, host_xndcId = await asyncio.gather(
             _last_message(),
             xndc_users.find_one({"id": data["hostId"]}),

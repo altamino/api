@@ -1,15 +1,9 @@
-"""Coin statement for GET /g/s/wallet/coin/history.
+"""Coin history ledger: each entry stores the balance after a change, and a ledger failure is logged but never undoes it."""
 
-An entry is written right after each balance change and stores the balance read back from the
-account, so the list shows the resulting total. History before this ledger existed cannot be
-rebuilt from the current balance and is not invented. A ledger failure never undoes the
-operation that changed the coins; it is logged instead.
-"""
-
+import logging
 from datetime import UTC, datetime
 from time import time_ns
 from uuid import uuid4
-import logging
 
 log = logging.getLogger(__name__)
 

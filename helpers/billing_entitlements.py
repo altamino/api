@@ -76,7 +76,7 @@ async def sync_entitlement(db, user, token, info):
         ],
     )
     if result.modified_count and not active and user.get("isPaidSubscriber"):
-        # Remove exclusive frame only after this exact entitlement was ended.
+        # remove exclusive frame only after this exact entitlement was ended
         latest = await db.get(table="Users").find_one(
             {"id": user["id"]}, {"isPaidSubscriber": 1, "aminoPlus": 1}
         )

@@ -267,7 +267,7 @@ async def coin_history(
             .skip(start)
             .limit(size)
         ]
-        # Only link refunds by their exact token digest, not amount or approximate time.
+        # link refunds by token digest only, not amount or approximate time
         keys = [
             str(row.get("id", "")).removeprefix("play_reversal_")
             for row in rows
@@ -326,8 +326,7 @@ async def coin_history(
     )
 
 
-# ================================================================== coins bought on Google Play (merged from the
-# former gap_billing router). paymentType 4 = IabPurchaseManager in the 3.4 client.
+# google play coin purchases; paymentType 4 = IabPurchaseManager
 
 PLAY_PAYMENT = 4
 _indexed = False
@@ -457,7 +456,7 @@ async def wallet_purchase(request: Request, ndcId: int = 0):
         except Exception as e:
             print(f"google play coins check uid={uid} sku={sku}: {e!r}")
             return _failed(request, t1)
-        # purchaseState 0 = purchased; the account tag (if the app set it) must be this account
+        # purchaseState 0 = purchased; account tag (if set) must match
         if info.get("purchaseState") != 0 or info.get(
             "obfuscatedExternalAccountId"
         ) not in (None, uid):

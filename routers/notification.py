@@ -1,14 +1,14 @@
-from helpers.notification_contract import notification_dto
 from time import time as timestamp
-from pymongo import DESCENDING
+
 from fastapi import APIRouter, Request
+from pymongo import DESCENDING
 
 from helpers.database.mongo import Database
-from helpers.functions import parse_page_token, calculate_page_tokens
+from helpers.functions import calculate_page_tokens, parse_page_token
+from helpers.notification_contract import notification_dto
 from helpers.routers.cachable import CachableRoute
 from objects import Base, Errors, User
 from objects.user import get_level
-
 
 notification_methods = APIRouter()
 notification_methods.route_class = CachableRoute
@@ -64,7 +64,7 @@ async def get_notifications(
         author_uid = doc.get("authorUid")
         scoped_row = scoped_rows.get(author_uid)
         global_row = global_rows.get(author_uid)
-        # A departed community member still has a real global identity.
+        # a departed member still has a global identity
         author_row = dict(global_row or {}) | dict(scoped_row or {})
 
         author_profile = None

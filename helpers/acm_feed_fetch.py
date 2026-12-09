@@ -1,12 +1,17 @@
 """Bounded public RSS/Atom fetcher: DNS pinning, redirects revalidated, no proxy."""
 
-import asyncio, ipaddress, socket, ssl, http.client, re
-from time import monotonic
-from urllib.parse import urlsplit, urlunsplit, urljoin
-from xml.etree import ElementTree as ET
-from html.parser import HTMLParser
-from datetime import datetime, UTC
+import asyncio
+import http.client
+import ipaddress
+import re
+import socket
+import ssl
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
+from time import monotonic
+from urllib.parse import urljoin, urlsplit, urlunsplit
+from xml.etree import ElementTree as ET
 
 MAX_BYTES = 1024 * 1024
 TIMEOUT = 12
@@ -89,7 +94,7 @@ async def resolve(host, port):
             asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM),
             4,
         )
-    except (OSError, asyncio.TimeoutError):
+    except (TimeoutError, OSError):
         raise FeedError("DNS lookup failed")
     addresses = list(dict.fromkeys(row[4][0] for row in rows))
     if not addresses or any(not public_ip(a) for a in addresses):
@@ -98,8 +103,8 @@ async def resolve(host, port):
 
 
 def request_pinned(u, host, port, addresses, deadline):
-    # Use the exact validated IP for the TCP connection and the original host
-    # for Host, TLS SNI, and certificate validation. No environment proxies.
+    # connect to the validated IP but keep the original host
+    # use it for Host, SNI and certificate checks; no env proxies
     path = urlunsplit(("", "", u.path or "/", u.query, ""))
     last = None
     for ip in addresses:
@@ -183,7 +188,7 @@ async def fetch(url):
                     ),
                     max(0.1, deadline - monotonic()),
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 raise FeedError("feed timed out")
             if status == 200:
                 return raw, url
@@ -290,7 +295,7 @@ def parse_feed(raw, base):
         text = raw.decode("utf-8-sig")
     except UnicodeError:
         raise FeedError("unsupported XML encoding")
-    if re.search(r"<!\s*(DOCTYPE|ENTITY)", text, re.I):
+    if re.search(r"<!\s*(DOCTYPE|ENTITY)", text, re.IGNORECASE):
         raise FeedError("unsafe XML")
     try:
         root = ET.fromstring(text)
@@ -386,11 +391,11 @@ async def load(kind, url):
     if kind == 1 and "/@" in normalized:
         raw, _ = await fetch(normalized)
         page = raw.decode("utf-8", errors="replace")
-        # Public channel metadata only; no authentication, scraping cookies or API keys.
+        # public channel metadata only; no auth, cookies or API keys
         m = re.search(
             r'<meta\s+itemprop=["\']channelId["\']\s+content=["\'](UC[A-Za-z0-9_-]{22})["\']',
             page,
-            re.I,
+            re.IGNORECASE,
         )
         if not m:
             m = re.search(r'"externalId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"', page)

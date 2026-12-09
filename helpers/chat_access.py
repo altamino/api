@@ -1,19 +1,10 @@
-"""One access rule for chat threads.
-
-Public chats (chatType 2) are readable by any signed-in account. Private and
-private-group chats (0 and 1) are readable only by the members and by the
-accounts that were invited to them. Writing always needs membership, an invite
-is not enough: an invitee has to join first.
-
-Every chat handler asks this module instead of re-deriving the rule from
-memberList/invitedList/chatType on its own.
-"""
+"""Chat access: public threads read by any signed-in account, closed ones by members/invitees; writes need membership."""
 
 from objects.types import ChatType
 
-# Chat types that are not open to everybody.
+# closed chat types
 CLOSED_TYPES = (ChatType.Private, ChatType.PrivateGroup)
-# A chat in one of these states may still be read, but not written to or joined.
+# readable but not writable/joinable states
 INACTIVE_STATUSES = (5, 9, 10)
 
 
@@ -61,7 +52,7 @@ def can_read(chat: dict, uid: str | None) -> bool:
 
 
 def can_write(chat: dict, uid: str | None) -> bool:
-    """May the account post into the chat? Membership is required."""
+    """May post? Membership is required."""
     if not uid or is_banned(chat, uid):
         return False
     if is_inactive(chat):
@@ -70,10 +61,7 @@ def can_write(chat: dict, uid: str | None) -> bool:
 
 
 def can_join(chat: dict, uid: str | None) -> bool:
-    """May the account join the chat?
-
-    Open chats need nothing, closed chats need an invitation.
-    """
+    """May join? Open needs nothing; closed needs an invite."""
     if not uid or is_banned(chat, uid):
         return False
     if is_member(chat, uid):
@@ -86,11 +74,7 @@ def can_join(chat: dict, uid: str | None) -> bool:
 
 
 def may_invite(chat: dict, uid: str | None) -> bool:
-    """May the account invite somebody else into the chat?
-
-    Only members may invite, and only into chats that accept invitations:
-    private chats are made for two people, so nobody is invited into them.
-    """
+    """May invite? Only members, never into private (2-person) chats."""
     if not uid or is_banned(chat, uid):
         return False
     if chat_type(chat) == ChatType.Private:
@@ -100,3 +84,25 @@ def may_invite(chat: dict, uid: str | None) -> bool:
     if is_staff(chat, uid):
         return True
     return bool(chat.get("canMembersInvite", True))
+
+
+def access_fields(uid: str | None = None) -> dict:
+    """Projection for access checks; membership arrays hold at most the caller."""
+    fields = {
+        "_id": 0,
+        "status": 1,
+        "chatType": 1,
+        "fansOnly": 1,
+        "hostId": 1,
+        "cohostsIds": 1,
+    }
+    if uid:
+        caller = {"$elemMatch": {"$eq": uid}}
+        fields["memberList"] = caller
+        fields["invitedList"] = caller
+        fields["bannedUids"] = caller
+    else:
+        fields["memberList"] = 1
+        fields["invitedList"] = 1
+        fields["bannedUids"] = 1
+    return fields

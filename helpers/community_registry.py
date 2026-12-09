@@ -1,15 +1,4 @@
-"""The set of communities that exist, kept in Redis so every worker agrees.
-
-MongoDB creates a database the first time something is written to it, so a write
-to an unknown `/x{N}/` path would silently spawn `x{N}`. This registry answers
-"does community N exist?" in O(1) without touching Mongo on every request, and
-stays consistent across workers (unlike a per-process cache).
-
-Seed rules: rows that were explicitly soft-deleted (`deletedAt` present) are not
-included, so a destroyed community stops accepting writes immediately and stays
-out after a reseed. Merely disabled communities (status 9 without `deletedAt`)
-remain included; the handlers enforce their own status rules.
-"""
+"""Redis-backed set of known communities; a write to an unknown /x{N}/ would create a Mongo database, so guard it."""
 
 import logging
 

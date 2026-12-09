@@ -1,4 +1,3 @@
-# from re import findall
 from collections.abc import Callable
 
 from fastapi import Request, Response
@@ -13,7 +12,7 @@ from objects.errors import Errors
 
 
 def _contains_nosql_operators(obj) -> bool:
-    """Detect basic NoSQL operator keys or dangerous characters in payload."""
+    """Detect NoSQL operator keys or dangerous payload characters."""
     stack = [obj]
     while stack:
         current = stack.pop()
@@ -38,13 +37,7 @@ class CachableRoute(APIRoute):
     }
 
     async def make_key_for_cache(self, request: Request) -> str:
-        """Cache key from the method, path, query and a few meaningful headers.
-
-        Not every header: otherwise each request with a fresh header (e.g. a
-        Cloudflare ``CF-Ray``) creates its own Redis entry and the cache never
-        hits. The body is included when present, and the query string is always
-        part of the key.
-        """
+        """Cache key from method, path, query, body and a few stable headers."""
         body = await request.body() or b""
         return make_hash(
             request.scope["method"],
@@ -59,14 +52,13 @@ class CachableRoute(APIRoute):
         original_route_handler = super().get_route_handler()
 
         async def custom_route_handler(request: Request) -> Response:
-            # Exact route, not a substring: a path that merely contains this
-            # text must still be validated.
+            # exact route: a path that merely contains this text is still validated
             if request.scope["path"].startswith("/api/v1/verification-code/"):
                 return await original_route_handler(request)
 
             request.state.json_body = {}
 
-            # Stateful private streams must authenticate and read current storage.
+            # stateful private streams must authenticate and read current storage
             path = request.scope["path"]
             live = any(
                 part in path
@@ -97,8 +89,7 @@ class CachableRoute(APIRoute):
                 and request.method in ("GET", "HEAD")
             )
 
-            # if ip blocked; for cacheable requests the response cache is read in
-            # the same Redis round trip as the ip flag.
+            # cacheable requests read the response cache and IP flag in one trip
             hashed_ip = get_hashed_ip(request)
             cache_key = await self.make_key_for_cache(request) if cacheable else None
             if cacheable:
@@ -111,9 +102,7 @@ class CachableRoute(APIRoute):
                 await CacheProcessor.Make(hashed_ip, 5, "ip:", 300)
                 return Errors.IpFrozen()
 
-            # Early NoSQL injection guard for json data.
-            # The parsed body is kept on the request state so routes can reuse it
-            # instead of parsing the payload a second time.
+            # early NoSQL guard; keep the parsed body so routes don't reparse it
             if request.method not in ("GET", "HEAD"):
                 body_bytes = await request.body()
                 if body_bytes:
@@ -126,8 +115,7 @@ class CachableRoute(APIRoute):
                     try:
                         json_body = loads(body_bytes)
                     except Exception:
-                        # Binary uploads (multipart, octet-stream) are not json;
-                        # a broken json payload is rejected right away.
+                        # binary uploads aren't JSON; broken JSON payloads are rejected
                         if content_type in ("", "application/json", "text/json"):
                             return Errors.InvalidRequest()
                     else:
@@ -162,8 +150,7 @@ class CachableRoute(APIRoute):
                 response.headers["cache-control"] = "no-store"
                 return response
 
-            # if request cached: serve the stored (already projected) body as-is.
-            # No second projection, no extra Mongo/Redis and no JSON re-parse per hit.
+            # serve the cached projected body as-is; no re-projection
             if cached:
                 result = loads(cached)
                 return Response(
@@ -173,12 +160,10 @@ class CachableRoute(APIRoute):
                     media_type=result["media_type"],
                 )
 
-            # validating request
             valid, error = await RequestProcessor.Validate(request)
             if not valid:
                 return error
 
-            # processing request and caching
             response = await original_route_handler(request)
             response = await project_response(
                 response,

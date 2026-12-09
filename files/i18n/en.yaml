@@ -21,6 +21,8 @@ errors:
     PathWorkingInvalid: "Looks like function working improperly or some data is missing. Try again later or contact devs."
     InvalidMediaContent: "Invalid media content. Check all data that you sended or try again later."
     NSFWContent: "Content is forbidden to upload."
+    UnsafeLink: "You are trying to send an unsafe link. Please double-check the text you want to send."
+    CrashText: "This text is not allowed to be used."
     BigMediaContent: "Media content is larger, than 5MB."
     NotEnoughCoins: "You don't have enough coins for this transaction."
     AlreadyClaimed: "Sorry, you can't check in any more."

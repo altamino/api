@@ -1,12 +1,13 @@
 """Native ACM configuration translation. Explicit allowlist; no arbitrary Mongo paths."""
 
 from copy import deepcopy
+
 from objects.communities import (
+    MODULE_DEFAULTS,
     RANKING_TABLE,
-    _build_pages,
     _build_appearance,
     _build_leaderboards,
-    MODULE_DEFAULTS,
+    _build_pages,
 )
 
 POST_TYPES = {
@@ -127,7 +128,7 @@ def apply_config(original, body):
             raise ValueError("invalid path")
         if action == "set" and "value" not in op:
             raise ValueError("missing value")
-        # Handle only the concrete built-in leaderboard properties sent by ACM.
+        # only concrete built-in leaderboard properties ACM sends
         if m := re.fullmatch(
             r"module\.ranking\.leaderboardList\[id=([1-5])\]\.(enabled|style\.backgroundMediaList)",
             path,

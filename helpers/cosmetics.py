@@ -1,23 +1,14 @@
-"""Name colors and profile effects.
-
-Name color inside a community: explicit personal choice, then the first title color, then global.
-An explicit none disables fallback; absent or inherit preserves the title/global choice. Outside communities only the global choice applies. The ready-made colors (the
-app's palette) are free for everyone; any other color is a custom color and needs Amino+.
-Effects: community choice, then global. The built-in particle effects are free; store effects (animations,
-helpers/profile_effects.py) are bought with coins.
-Members can't create or rename titles; they may reorder and recolor the ones they were given.
-"""
+"""Name colors and profile effects for profiles and communities."""
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
-from helpers import profile_effects
+from helpers import plus_switch, profile_effects
 from helpers.profile_badges import plus_active as _plus_active
-from helpers import plus_switch
 
 
 def plus_active(user, now=None):
-    """Custom name colors: Amino+, unless the team opened the feature (plus_switch "name_style")."""
+    """Custom name colors need Amino+ unless the feature switch is open."""
     return _plus_active(user, now) if plus_switch.plus_only("name_style") else True
 
 
@@ -55,7 +46,7 @@ EFFECTS = {
 }
 
 
-# the app's ready-made name colors (ProfileStudio SOLID + GRADIENT): free for everyone
+# app's ready-made name colors (ProfileStudio); free for everyone
 PRESET_STYLES = {
     ("#FF4D6D",),
     ("#FF8A3D",),
@@ -83,7 +74,7 @@ def is_preset(value):
 
 
 def now_utc():
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def colors(value):
@@ -103,7 +94,7 @@ def effect_catalog(lang="en"):
 
 
 async def is_manager(db, ndc_id, uid):
-    """Community leader/owner, or global staff: the same people who can give titles."""
+    """Community leader/owner or global staff; can give titles."""
     user = await db.get(table="Users").find_one({"id": uid}, {"role": 1, "status": 1})
     if not user or user.get("status", 0) in INACTIVE_STATUS:
         return False
@@ -135,7 +126,7 @@ def _style(value):
 
 
 def _effect(value):
-    """Built-in effects only (store effects are resolved with their item, see _shown_effect)."""
+    """Built-in effects only; store effects resolve via _shown_effect."""
     return (
         {"effectId": value["effectId"]}
         if isinstance(value, dict) and value.get("effectId") in EFFECTS
@@ -155,7 +146,7 @@ def _effect_id(value):
 
 
 def _shown_effect(value, items):
-    """Public DTO for a saved effect: built-in -> {effectId}; store -> {effectId, kind, url} while the item exists."""
+    """Public DTO for a saved effect (built-in or owned store animation)."""
     effect_id = _effect_id(value)
     if effect_id in EFFECTS:
         return {"effectId": effect_id}
@@ -167,11 +158,11 @@ def _shown_effect(value, items):
     )
 
 
-# ---------------------------------------------------------------- personal (Amino+) choices
+# personal (amino+) choices
 
 
 async def state(db, uid, lang="en", ndc_id=0):
-    """Independent local choices; absent local choices inherit title/global appearance."""
+    """Independent local choices; absent ones inherit title/global."""
     user = (
         await db.get(table="Users").find_one(
             {"id": uid},
@@ -362,7 +353,7 @@ async def save_personal(db, uid, data, ndc_id=0):
             )
 
 
-# ---------------------------------------------------------------- name color carried by a title (leaders set it)
+# name color is carried by the title (set by leaders)
 
 
 def title_text(value):
@@ -423,7 +414,7 @@ async def set_title_style(db, ndc_id, actor, title, value):
     )
 
 
-# ---------------------------------------------------------------- projection
+# projection
 
 
 async def project_profiles(db, profiles, ndc_id=None, *, projection=None):
@@ -535,14 +526,13 @@ async def project_profiles(db, profiles, ndc_id=None, *, projection=None):
         profile["extensions"] = ext
 
 
-# ---------------------------------------------------------------- members editing their own titles
+# members editing their own titles
 
 TITLE_COLOR = re.compile(r"#(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})")
 
 
 async def own_titles(db, ndc_id, uid, value):
-    """Profile edit by the member: leaders/agents/staff as before; everyone else may only reorder and recolor
-    the titles they were given (no new, renamed or removed titles). Returns the list to store."""
+    """Member profile edit: only reorder/recolor given titles unless manager."""
     if not isinstance(value, list) or len(value) > 20:
         raise ValueError("customTitles")
     cleaned = []
@@ -567,7 +557,7 @@ async def own_titles(db, ndc_id, uid, value):
     return cleaned
 
 
-# ---------------------------------------------------------------- profile note (community profiles)
+# profile note (community profiles)
 
 NOTE_BORDERS = ("gold", "none")
 NOTE_HOURS = (
@@ -601,7 +591,7 @@ def _utc(value):
     if not isinstance(value, datetime):
         return None
     return (
-        value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        value if value.tzinfo else value.replace(tzinfo=UTC)
     )  # Mongo hands back naive UTC
 
 

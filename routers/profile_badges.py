@@ -199,7 +199,7 @@ async def grant(request: Request):
                 },
             )
         else:
-            # An already-active grant is unchanged; revoked awards may be granted again.
+            # keep active grants; revoked awards may be granted again
             existing = await db.get(table="UserProfileBadgeGrants").find_one(query)
             if existing and not existing.get("revokedAt"):
                 return Base.Answer({"changed": False})

@@ -8,12 +8,12 @@ from objects.errors import Errors
 def strike_check(func):
     @wraps(func)
     async def wrapper(*args, **kwargs):
-        # We need to find request and ndcId
+        # locate request and ndcId
         request = kwargs.get("request")
         if not request:
-            # Try finding request in positional args if not in kwargs
+            # else search positional args
             for arg in args:
-                if hasattr(arg, "state"):  # Simple way to detect request object
+                if hasattr(arg, "state"):  # detect request by its .state attribute
                     request = arg
                     break
 
@@ -38,8 +38,6 @@ def strike_check(func):
             timeout_until = user.get("timeout_until") or 0
             if timeout_until > timestamp():
                 return Errors.UserStruck(lang=request.state.lang)
-        # else:
-        #     return Errors.InvalidSession(lang.request.state.lang)
         return await func(*args, **kwargs)
 
     return wrapper

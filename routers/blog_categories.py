@@ -1,14 +1,4 @@
-"""Post (topic) categories: BlogCategoryListFragment, BlogCategoryPickerFragment and
-ChangeCategoryFragment in the 3.4 client. Port of the Kioraa community-admin/content rules.
-
-Categories live in x{ndc}/BlogCategories (status 0 visible, 9 hidden from members). A post keeps
-its categories in Blogs.taggedBlogCategoryIdList (max 10). Leaders manage the list; the author or
-staff choose the categories of a post. The list of posts per category stays in routers.blogs
-(GET /blog-category/{id}/blog-list). The community module "topicCategories" only controls whether
-the client shows the page; the API answers either way.
-
-Included before routers.blogs so POST /blog/{blogId}/blog-category is never shadowed.
-"""
+"""Post (topic) categories, stored in x{ndc}/BlogCategories."""
 
 from time import time as timestamp
 from uuid import uuid4
@@ -55,8 +45,7 @@ async def _counted(db, ndcId: int, row: dict) -> dict:
 
 
 async def valid_category_ids(db, ndcId: int, value) -> list[str] | None:
-    """Validated taggedBlogCategoryIdList for a post; None when the input is not a list of ids.
-    Unknown or hidden categories are dropped, order and uniqueness kept."""
+    """Validated taggedBlogCategoryIdList; None if not a list of ids."""
     if not isinstance(value, list) or len(value) > MAX_PER_POST:
         return None
     wanted = []
@@ -128,7 +117,7 @@ def _fields(data: dict) -> dict:
         elif isinstance(icon, str) and len(icon) <= 1000 and is_app_link(icon):
             out["icon"] = icon
         else:
-            # A foreign or malformed link is ignored, never stored.
+            # a foreign or malformed link is ignored, never stored
             out["icon"] = None
     if data.get("type") is not None:
         if data["type"] not in (0, 1):
@@ -237,7 +226,7 @@ async def delete_blog_category(request: Request, ndcId: int, categoryId: str):
         )
         if result.deleted_count == 0:
             return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
-        # Posts stay; only the tag goes away.
+        # posts stay; only the tag goes away
         await db.get(f"x{ndcId}", "Blogs").update_many(
             {"taggedBlogCategoryIdList": categoryId},
             {"$pull": {"taggedBlogCategoryIdList": categoryId}},

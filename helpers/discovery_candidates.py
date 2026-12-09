@@ -95,8 +95,7 @@ async def page(
     rows = await ranks(db, table, generation, language, config.max_source_ms)
     if rows is None:
         return None
-    # This query is deliberately fresh for EVERY request. No access decisions,
-    # source documents, joined memberships or user-specific DTOs are cached.
+    # refreshed on every request; no access decisions or DTOs are cached
     visible = {
         r["id"]
         async for r in db.get(table="Communities")
@@ -136,8 +135,7 @@ async def page(
     ids = [entry[0]["id"] for entry in ranked[start : start + size]]
     if not ids:
         return {"items": [], "count": len(ranked)}
-    # Recheck primary source visibility after selecting the page, including
-    # membership/agent exclusions. A concurrent change must not expose a DTO.
+    # recheck visibility after paging; concurrent changes must not leak a DTO
     communities = {
         r["id"]: r
         async for r in db.get(table="Communities")

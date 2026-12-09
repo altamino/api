@@ -1,13 +1,4 @@
-"""Wiki catalog (CatalogFragment, CategoryPostActivity, CatalogSubmissionListFragment, APK 3.4).
-
-Wikis stay in Blogs (blogType 2). Approval creates a distinct catalog copy, linked by
-catalogSourceItemId, while the author's original publication stays untouched. Categories live
-in x{ndc}/ItemCategories; the copy gets isCurated and its catalogCategoryIds, with order in
-catalogPositions.{categoryId}. A member's own catalog (profile) is the virtual category whose id is
-their uid and lists their ItemPins in pin order. Submissions are x{ndc}/KnowledgeBaseRequests
-(status 1 pending, 2 approved, 3 rejected). Authorship never changes: a fork is a new wiki owned
-by the reader that keeps originalItemId.
-"""
+"""Wiki catalog: approval creates a linked copy (catalogSourceItemId); the author's original is never touched."""
 
 from copy import deepcopy
 from time import time as timestamp
@@ -38,8 +29,7 @@ catalog.route_class = CachableRoute
 
 ROOT_ID = "00000000-0000-0000-0000-000000000001"
 ALL_ENTRIES_ID = "00000000-0000-0000-0000-000000000002"
-# Root ("All Curated") = approved catalog entries; "All Entries" = every wiki of the community,
-# except the gold catalog copies (their originals are already listed).
+# ROOT_ID: approved entries; ALL_ENTRIES_ID: all wikis minus gold copies
 VIRTUAL_QUERIES = {
     ROOT_ID: {"isCurated": True},
     ALL_ENTRIES_ID: {"catalogSourceItemId": {"$exists": False}},
@@ -108,7 +98,7 @@ async def _readable(db, ndcId: int, uid) -> bool:
     community = await db.get(table="Communities").find_one({"id": ndcId}, {"hidden": 1})
     if community is None:
         return False
-    # A hidden community exposes nothing to anyone who is not an active member.
+    # a hidden community exposes nothing to non-members
     if community.get("hidden"):
         return await is_member(db, ndcId, uid)
     return True
@@ -235,15 +225,11 @@ async def _catalog_copy(
     request_id: str | None = None,
     publish: bool = True,
 ):
-    """Idempotent persistent copy, also usable by an explicit, backed-up legacy data repair.
-
-    The original is never updated here. A deterministic Mongo _id makes concurrent retries of
-    the same request converge without introducing an index or copying publication history.
-    """
+    """Idempotent catalog copy; the original is never updated, and a deterministic Mongo _id makes retries converge."""
     if not source or source.get("blogType") != WIKI or source.get("status", 0) != 0:
         return None
     if source.get("catalogSourceItemId"):
-        return None  # callers organize existing copies separately, never recursively clone them
+        return None  # callers organize copies separately; never clone recursively
     source_id = source["id"]
     identity = f"altamino:catalog:x{ndcId}:{source_id}:" + (
         f"request:{request_id}" if request_id else "filing"
@@ -312,7 +298,7 @@ async def _catalog_for_filing(
     """Staff organizes a copy or creates/reuses the source's separate community entry."""
     blogs = db.get(f"x{ndcId}", "Blogs")
     if source.get("catalogSourceItemId") or source.get("isCurated"):
-        # Existing curated legacy entries are preserved; this operation is not a data migration.
+        # existing curated entries are preserved; this is not a migration
         query = {"id": source["id"], "blogType": WIKI, "status": 0}
         update = await blogs.update_one(
             query, {"$addToSet": {"catalogCategoryIds": {"$each": category_ids}}}
@@ -337,8 +323,7 @@ async def _catalog_for_filing(
 
 
 async def profile_item_rows(db, ndcId: int, owner: str) -> list[dict]:
-    """A member's Wikis tab: their own wikis plus approved (gold) entries they saved, in the order
-    they set (ItemPins.position), then the rest newest first."""
+    """A member's Wikis tab: own wikis plus approved saved entries, pinned first, then newest."""
     pins = {
         r["itemId"]: r
         async for r in db.get(f"x{ndcId}", "ItemPins").find({"uid": owner})
@@ -554,7 +539,7 @@ async def category_detail(
 
 @catalog.get("/x{ndcId}/s/item-category/{categoryId}/item-previews")
 async def category_previews(request: Request, ndcId: int, categoryId: str):
-    """CategoryPreviewResponse: the app asks for several categories at once (ids joined by commas)."""
+    """CategoryPreviewResponse: several comma-joined category ids at once."""
     t1 = timestamp()
     uid = request.state.session.get("uid")
     db = await Database().init()
@@ -712,7 +697,7 @@ async def delete_category(request: Request, ndcId: int, categoryId: str):
         if not await staff_level(db, ndcId, uid):
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
         cats = db.get(f"x{ndcId}", "ItemCategories")
-        # The category and its whole subtree are hidden; the wikis themselves are untouched.
+        # hide this category and its subtree; the wikis stay untouched
         ids, frontier = [], [categoryId]
         while frontier:
             ids += frontier
@@ -839,7 +824,7 @@ async def batch_delete_catalog_items(request: Request, ndcId: int, itemId: str):
         if not await _active_wikis_exist(db, ndcId, ids):
             return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
         if personal:
-            # Removing an already absent pin is idempotent, as long as its actual wiki exists.
+            # deleting an absent pin is idempotent if its wiki exists
             await db.get(f"x{ndcId}", "ItemPins").delete_many(
                 {"uid": uid, "itemId": {"$in": ids}}
             )
@@ -873,7 +858,7 @@ async def remove_items_from_category(request: Request, ndcId: int, categoryId: s
         if not await _active_wikis_exist(db, ndcId, ids):
             return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
         if personal:
-            # The owner takes saved entries off their Wikis tab; original wikis remain.
+            # the owner removes saved entries; the original wikis remain
             await db.get(f"x{ndcId}", "ItemPins").delete_many(
                 {"uid": uid, "itemId": {"$in": ids}}
             )
@@ -902,8 +887,7 @@ async def remove_items_from_category(request: Request, ndcId: int, categoryId: s
 @catalog.post("/x{ndcId}/s/item/{itemId}/tag")
 @validauth_required
 async def tag_item(request: Request, ndcId: int, itemId: str):
-    """With categoryIdList: staff files entries into catalog categories. Without it: the reader
-    pins the entry to their own favorites (profile)."""
+    """With categoryIdList: staff files entries. Without: the reader pins to favorites."""
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
@@ -915,8 +899,7 @@ async def tag_item(request: Request, ndcId: int, itemId: str):
     to_profile = data.get("destinationUid") is not None
     if to_profile and data["destinationUid"] != uid:
         return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
-    # ItemHelper.addToCategory sends destinationUid = self: that is always "save to my Wikis tab",
-    # never staff filing, even if the client also sends the profile root as a category.
+    # destinationUid=self means save to my Wikis, never staff filing
     if (
         not to_profile
         and data.get("categoryIdList") is not None
@@ -961,8 +944,7 @@ async def tag_item(request: Request, ndcId: int, itemId: str):
             }
             if not sources or set(sources) != set(item_ids):
                 return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
-            # Filing a member's wiki makes (or reuses) its gold catalog copy; filing a copy that is
-            # already in the catalog only adds categories. Originals are never changed.
+            # filing reuses the gold copy; an existing copy just adds categories
             for item_id in item_ids:
                 if (
                     await _catalog_for_filing(
@@ -974,7 +956,7 @@ async def tag_item(request: Request, ndcId: int, itemId: str):
                         timestamp() - t1, lang=request.state.lang
                     )
         else:
-            # Anyone may save approved (gold) entries to their Wikis tab; their own wikis are there already.
+            # anyone may save approved entries; their own wikis are already there
             pins = db.get(f"x{ndcId}", "ItemPins")
             saved = 0
             for item_id in item_ids:
@@ -1018,11 +1000,10 @@ async def fork_item(request: Request, ndcId: int, itemId: str):
             return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
         if not src.get("isCurated"):
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
-        # A copy of a subscribers-only item would hand its paid content to the
-        # forker as the new author, so it may not be forked at all.
+        # a subscribers-only item can't be forked; it would leak paid content
         if (src.get("extensions") or {}).get("fansOnly"):
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
-        # Only real content metadata is copied; paid/promotional/social state is not.
+        # copy content metadata only, not paid/promotional/social state
         extensions = _catalog_content_extensions(src)
         doc = ModelFabric.Construct(
             Community.Blogs,
@@ -1064,7 +1045,7 @@ def _id_list(data: dict, key: str) -> list[str]:
 @catalog.post("/x{ndcId}/s/item-category/{categoryId}/position")
 @validauth_required
 async def reorder_categories(request: Request, ndcId: int, categoryId: str):
-    """CategoryOrganizeFragment: new order of the subcategories of categoryId (root = top level)."""
+    """CategoryOrganizeFragment: new order of categoryId's subcategories (root = top level)."""
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
@@ -1118,7 +1099,7 @@ async def reorder_category_items(request: Request, ndcId: int, categoryId: str):
 @catalog.post("/x{ndcId}/s/item-category/{categoryId}/item-move")
 @validauth_required
 async def move_category_items(request: Request, ndcId: int, categoryId: str):
-    """CatalogFragment: move entries from this category to destinationCategoryId (end of its list)."""
+    """CatalogFragment: move entries to destinationCategoryId (end of its list)."""
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
@@ -1166,8 +1147,7 @@ async def move_category_items(request: Request, ndcId: int, categoryId: str):
 @catalog.post("/x{ndcId}/s/item/reorder")
 @validauth_required
 async def reorder_my_items(request: Request, ndcId: int):
-    """ItemOrganizeFragment on a profile: a member orders their own catalog (sourceUid = self).
-    Registered before routers.blogs, whose POST /item/{blogId} would otherwise take this path."""
+    """Member reorders their own catalog; must precede routers.blogs, whose POST /item/{blogId} would catch it."""
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
@@ -1182,7 +1162,7 @@ async def reorder_my_items(request: Request, ndcId: int):
         allowed = {r["id"] for r in await profile_item_rows(db, ndcId, uid)}
         pins = db.get(f"x{ndcId}", "ItemPins")
         for position, item_id in enumerate(i for i in ids if i in allowed):
-            # own wikis get an order record too, so the whole tab follows the new order
+            # own wikis get an order record too, so the whole tab follows the order
             await pins.update_one(
                 {"uid": uid, "itemId": item_id},
                 {
@@ -1278,8 +1258,7 @@ async def item_tag_related(
     size: int = 25,
     pageToken: str | None = None,
 ):
-    """ "Favorite Related Pages". The 3.4 client reads these as abstract Feed objects that it can't
-    build from plain items, so the list stays empty instead of answering 404."""
+    """ "Favorite Related Pages": the 3.4 client needs abstract Feed objects, so return an empty list rather than a 404."""
     t1 = timestamp()
     start, size = page(start, size, pageToken)
     return Base.Answer(
@@ -1335,7 +1314,7 @@ async def submit_to_catalog(request: Request, ndcId: int):
             or item.get("catalogSourceItemId")
             or item.get("isCurated")
         ):
-            # only the member's own original can be submitted; catalog entries are already there
+            # only the member's own original can be submitted, not catalog copies
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
         table = db.get(f"x{ndcId}", "KnowledgeBaseRequests")
         row = await table.find_one({"itemId": item_id, "status": 1})
@@ -1494,14 +1473,13 @@ async def review_request(request: Request, ndcId: int, requestId: str):
         if transition.matched_count != 1:
             return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
         if approve:
-            # The author's wiki stays as it is (white); the catalog gets its own gold copy.
+            # the author's wiki stays white; the catalog gets its own gold copy
             source = await blogs.find_one(active_item)
             copy = await _catalog_copy(
                 db, ndcId, source, uid, existing, request_id=requestId
             )
             if copy is None:
-                # Separate collections are not atomic: if deletion won the race, restore only
-                # this pending request's transition rather than report an approval with no wiki.
+                # collections aren't atomic: roll back if deletion won
                 restore = {"$set": {k: row[k] for k in update if k in row}}
                 absent = {k: "" for k in update if k not in row}
                 if absent:

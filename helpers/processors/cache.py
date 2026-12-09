@@ -56,7 +56,7 @@ class CacheProcessor:
             await redis.expire(full_key, expiring_after)
             return
         if value is None:
-            return  # idk
+            return
 
         await redis.set(full_key, value, expiring_after, keepttl=keep_ttl)
 
@@ -74,11 +74,7 @@ class CacheProcessor:
 
     @staticmethod
     async def GetMany(pairs) -> list:
-        """GET several ``(key, prefix)`` pairs in one round trip.
-
-        Values come back in the same order as ``pairs``; a missing key yields
-        ``None``. Used to fetch the ip flag and the response cache together.
-        """
+        """GET several ``(key, prefix)`` pairs in one round trip; missing keys yield ``None``."""
         redis = get()
         async with redis.pipeline(transaction=False) as pipe:
             for key, prefix in pairs:

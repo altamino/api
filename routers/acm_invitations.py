@@ -137,7 +137,7 @@ async def create(
                     {"communityInvitation": await dto(db, old, uid)},
                     spent_time=timestamp() - t,
                 )
-            # Prevent regeneration spam; keep one active link per issuer.
+            # prevent regeneration spam; one active link per issuer
             if old and timestamp() - old.get("createdEpoch", 0) < 2:
                 return Errors.InvalidRequest(timestamp() - t, lang=request.state.lang)
             now = now_iso()

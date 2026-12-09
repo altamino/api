@@ -1,10 +1,9 @@
 """REST live-layer uses the same validated activity semantics as native WS."""
 
-import json
-from datetime import datetime, timedelta, timezone
-from helpers.database.redis import get as get_redis
-from helpers.native_access import NativeAccess, NativeError, native_id
+from datetime import UTC, datetime, timedelta
+
 from helpers.database.mongo import Database
+from helpers.native_access import NativeAccess, NativeError, native_id
 
 
 class LiveReader:
@@ -35,35 +34,13 @@ class LiveReader:
                 raise NativeError("Activity resource is unavailable.", 109)
 
     async def _raw_entries(self, ndc):
-        redis = get_redis()
-        cursor = 0
-        while True:
-            cursor, keys = await redis.scan(
-                cursor=cursor, match=f"x{ndc}:activity:*", count=2048
-            )
-            for offset in range(0, len(keys), 256):
-                for raw in await redis.mget(keys[offset : offset + 256]):
-                    if not raw:
-                        continue
-                    try:
-                        e = json.loads(raw)
-                    except (TypeError, ValueError):
-                        continue
-                    if (
-                        isinstance(e, dict)
-                        and e.get("visible")
-                        and isinstance(e.get("uid"), str)
-                        and isinstance(e.get("path"), str)
-                        and isinstance(e.get("actions"), list)
-                        and all(isinstance(a, str) for a in e["actions"])
-                    ):
-                        yield e
-            if not cursor:
-                break
+        from helpers.presence_index import activity
+
+        for entry in await activity(ndc):
+            yield entry
 
     async def snapshot_ids(self, ndc, topic, viewer, *, raw_cache=None):
         uids = set()
-        visibility = {}
         foreground = {}
         channel_topics = {
             "users-live-chatting": [1],
@@ -74,7 +51,7 @@ class LiveReader:
             "users-watching-videos-private": [5],
         }
         if topic in channel_topics:
-            threshold = datetime.now(timezone.utc) - timedelta(seconds=90)
+            threshold = datetime.now(UTC) - timedelta(seconds=90)
             types = channel_topics[topic]
             private = topic.endswith("-private")
             async for channel in (
@@ -112,7 +89,7 @@ class LiveReader:
                     seen = member.get("lastSeen")
                     if (
                         not isinstance(seen, datetime)
-                        or seen.replace(tzinfo=seen.tzinfo or timezone.utc) <= threshold
+                        or seen.replace(tzinfo=seen.tzinfo or UTC) <= threshold
                     ):
                         continue
                     try:
@@ -122,15 +99,6 @@ class LiveReader:
                     except (NativeError, KeyError):
                         continue
             return uids
-        if "typing-at:" in topic or "recording-at:" in topic:
-            from handlers.chat import _redis_set_members
-
-            kind = "typing" if "typing" in topic else "recording"
-            return set(
-                await _redis_set_members(
-                    f"x{ndc}:chat:{topic.rsplit(':', 1)[1]}:{kind}"
-                )
-            )
         candidates = []
         room_rows = {}
         if raw_cache is None:
@@ -208,8 +176,7 @@ class LiveReader:
                         match = False
             if match:
                 candidates.append(e)
-        # Discard unrelated activities before expensive access/resource checks.
-        # Visibility remains freshly verified for every snapshot.
+        # drop unrelated activities early; recheck visibility per snapshot
         allowed = await self.access.visible_targets({e["uid"] for e in candidates}, ndc)
         resources = {}
         for e in candidates:
@@ -269,21 +236,17 @@ async def activity_users(ndc, topic, viewer=None, visitor=False, *, raw_cache=No
     access.db = db
     try:
         if visitor:
-            # Public community seen by a non-member: only the online list, nothing about chats or pages.
+            # non-member visitor: online list only, nothing about chats/pages
             if category != "online-members":
                 raise NativeError("Active community membership required.")
         else:
             await access.account(viewer, ndc)
         reader = LiveReader(access)
         if category == "online-members":
-            uids = set()
-            async for key in get_redis().scan_iter(
-                match=f"x{ndc}:online:*", count=2048
-            ):
-                key = key.decode() if isinstance(key, bytes) else key
-                uids.add(key.rsplit(":", 1)[-1])
-            # Same fresh membership/privacy checks, in bounded batches instead of
-            # three Mongo round trips for every online user.
+            from helpers.presence_index import community_online
+
+            uids = await community_online(ndc)
+            # same checks in bounded batches, not three Mongo trips per user
             return sorted(await access.visible_targets(uids, ndc))
         if "-at:" in category:
             kind, target = category.removeprefix("users-browsing-").split("-at:", 1)

@@ -94,7 +94,7 @@ def post_dto(row, source, ndc):
     title = row["title"]
     summary = row.get("summary") or ""
     url = row["link"]
-    # Source identity is not an account; don't manufacture a global user.
+    # source identity isn't an account; don't mint a global user
     author = {
         "uid": source["sourceId"],
         "nickname": source["title"],
@@ -246,7 +246,7 @@ async def add_source(request: Request, ndcId: int):
     try:
         if not await manager(db, ndcId, uid):
             return Errors.NotEnoughRights(lang=request.state.lang)
-        # Limit manual outbound requests even when the caller is a leader.
+        # throttle manual outbound requests even for leaders
         rate = "acm:external:add-limit:" + sha256(uid.encode()).hexdigest()
         count = await redis().eval(
             "local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],600) end; return n",

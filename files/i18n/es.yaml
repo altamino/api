@@ -1,0 +1,3 @@
+errors:
+    UnsafeLink: "Estás intentando enviar un enlace no seguro. Comprueba de nuevo el texto que quieres enviar."
+    CrashText: "Este texto no está permitido."

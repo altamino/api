@@ -6,6 +6,7 @@ from pymongo import DESCENDING
 
 from helpers.community_access import is_member
 from helpers.constraint_decorator import not_banned, not_blocked
+from helpers.content_guard import first_reason, guard_answer
 from helpers.database.models import CommentSchema, ModelFabric
 from helpers.database.mongo import Database
 from helpers.decorators.strikecheck import strike_check
@@ -17,9 +18,7 @@ comments_router = APIRouter()
 comments_router.route_class = CachableRoute
 
 
-#
-# HELPERS
-#
+# helpers
 
 
 async def _get_comment_list(
@@ -90,7 +89,7 @@ async def _post_comment(
     cumId: str | None,
 ):
     if cumId:
-        # Edit comment
+        # edit comment
         comment = await comments_table.find_one({"commentId": cumId})
         if not comment or comment["authorId"] != trigger_uid:
             return None, Errors.NotEnoughRights(lang="en")  # Simplification for now
@@ -126,11 +125,11 @@ async def _post_comment(
         return wmObj, None
 
     else:
-        # New comment
+        # new comment
         respond_to = data.get("respondTo")
         comment_id = str(uuid4())
 
-        # A reply may only attach to a comment that belongs to this same root.
+        # a reply may only attach to a comment that belongs to this same root
         parent_id = None
         if respond_to:
             if not isinstance(respond_to, str):
@@ -182,9 +181,7 @@ async def _delete_comment(
     check_author_id: str,
     expected_root: str,
 ):
-    # The comment has to belong to the wall or the post the caller addressed:
-    # looking it up by commentId alone would let anybody delete any comment
-    # anywhere by naming their own wall in the path.
+    # bind to expected_root; commentId alone would allow deleting any comment
     comment = await comments_table.find_one(
         {"commentId": commentId, "rootId": expected_root}
     )
@@ -194,9 +191,7 @@ async def _delete_comment(
     if comment["authorId"] != trigger_uid and check_author_id != trigger_uid:
         return Errors.NotEnoughRights(lang="en")
 
-    # Delete the comment
     await comments_table.delete_one({"commentId": commentId, "rootId": expected_root})
-    # Delete replies
     await comments_table.delete_many({"parentId": commentId, "rootId": expected_root})
     return None
 
@@ -281,11 +276,7 @@ async def _get_comment_voters(
     return {"userProfileList": voters_list}
 
 
-#
-# BLOG METHODS
-#
-
-# get blog's wall
+# blog methods
 
 
 async def _get_comment_list(
@@ -381,9 +372,6 @@ async def get_blog_comments(
     return Base.Answer({"commentList": wc_list}, spent_time=timestamp() - t1)
 
 
-# get replies to blog's wall post
-
-
 @comments_router.get("/g/s/blog/{blogId}/g-comment/{commentId}")
 @comments_router.get("/g/s/blog/{blogId}/g-comment/{commentId}/response")
 @comments_router.get("/g/s/blog/{blogId}/comment/{commentId}")
@@ -435,9 +423,6 @@ async def get_blog_comment_answers(
     return Base.Answer({"commentList": wc_list}, spent_time=timestamp() - t1)
 
 
-# post on blog's wall
-
-
 async def _post_comment(
     db,
     comments_table,
@@ -451,7 +436,7 @@ async def _post_comment(
     cumId: str | None,
 ):
     if cumId:
-        # Edit comment
+        # edit comment
         comment = await comments_table.find_one({"commentId": cumId})
         if not comment or comment["authorId"] != trigger_uid:
             return None, Errors.NotEnoughRights(lang="en")  # Simplification for now
@@ -487,11 +472,11 @@ async def _post_comment(
         return wmObj, None
 
     else:
-        # New comment
+        # new comment
         respond_to = data.get("respondTo")
         comment_id = str(uuid4())
 
-        # A reply may only attach to a comment that belongs to this same root.
+        # a reply may only attach to a comment that belongs to this same root
         parent_id = None
         if respond_to:
             if not isinstance(respond_to, str):
@@ -571,6 +556,10 @@ async def post_blog_comment(
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
+    reason = first_reason(data["content"])
+    if reason is not None:
+        return guard_answer(reason, timestamp() - t1, request.state.lang)
+
     db = await Database().init()
     if ndcId and not await is_member(db, ndcId, trigger_uid):
         db.close()
@@ -597,7 +586,6 @@ async def post_blog_comment(
     return Base.Answer({"comment": wmObj}, spent_time=timestamp() - t1)
 
 
-# delete comment from blog
 @comments_router.delete("/g/s/blog/{blogId}/g-comment/{commentId}")
 @comments_router.delete("/g/s/item/{blogId}/g-comment/{commentId}")
 @comments_router.delete("/g/s/blog/{blogId}/comment/{commentId}")
@@ -626,9 +614,6 @@ async def delete_blog_comment(
     if error:
         return error
     return Base.Answer(spent_time=timestamp() - t1)
-
-
-# vote for blog comment
 
 
 @comments_router.post("/g/s/blog/{blogId}/g-comment/{commentId}/g-vote")
@@ -682,9 +667,6 @@ async def remove_blog_comment_vote(
     return Base.Answer(spent_time=timestamp() - t1)
 
 
-# see who voted for blog comment
-
-
 @comments_router.get("/g/s/blog/{blogId}/comment/{commentId}/vote")
 @comments_router.get("/g/s/item/{blogId}/comment/{commentId}/vote")
 @comments_router.get("/x{ndcId}/s/blog/{blogId}/comment/{commentId}/vote")
@@ -709,11 +691,7 @@ async def get_blog_comment_voters(
     return Base.Answer(voters, spent_time=timestamp() - t1)
 
 
-#
-# PROFILE METHODS
-#
-
-# get user's wall
+# profile methods
 
 
 @comments_router.get("/g/s/user-profile/{uid}/g-comment")
@@ -749,9 +727,6 @@ async def get_user_wall_comments(
 
     db.close()
     return Base.Answer({"commentList": wc_list}, spent_time=timestamp() - t1)
-
-
-# get replies to user's wall post
 
 
 @comments_router.get("/g/s/user-profile/{uid}/g-comment/{commentId}")
@@ -802,9 +777,6 @@ async def get_user_wall_comment_answers(
     return Base.Answer({"commentList": wc_list}, spent_time=timestamp() - t1)
 
 
-# post on user's wall
-
-
 @comments_router.post("/g/s/user-profile/{uid}/g-comment")
 @comments_router.post("/g/s/user-profile/{uid}/g-comment/{cumId}")
 @comments_router.post("/g/s/user-profile/{uid}/comment")
@@ -830,6 +802,10 @@ async def post_user_wall_comment(
             raise Exception()
     except Exception:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+
+    reason = first_reason(data["content"])
+    if reason is not None:
+        return guard_answer(reason, timestamp() - t1, request.state.lang)
 
     db = await Database().init()
     if ndcId and not await is_member(db, ndcId, trigger_uid):
@@ -857,7 +833,6 @@ async def post_user_wall_comment(
     return Base.Answer({"comment": wmObj}, spent_time=timestamp() - t1)
 
 
-# delete comment from user's wall
 @comments_router.delete("/g/s/user-profile/{uid}/g-comment/{commentId}")
 @comments_router.delete("/g/s/user-profile/{uid}/comment/{commentId}")
 @comments_router.delete("/x{ndcId}/s/user-profile/{uid}/comment/{commentId}")
@@ -882,9 +857,6 @@ async def delete_user_wall_comment(
     if error:
         return error
     return Base.Answer(spent_time=timestamp() - t1)
-
-
-# vote for user's wall comment
 
 
 @comments_router.post("/g/s/user-profile/{uid}/g-comment/{commentId}/g-vote")
@@ -937,9 +909,6 @@ async def vote_user_wall_comment(
     return Base.Answer(spent_time=timestamp() - t1)
 
 
-# remove vote from user's wall comment
-
-
 @comments_router.delete("/g/s/user-profile/{uid}/comment/{commentId}/vote")
 @comments_router.delete("/g/s/user-profile/{uid}/g-comment/{commentId}/g-vote")
 @comments_router.delete("/x{ndcId}/s/user-profile/{uid}/comment/{commentId}/vote")
@@ -968,9 +937,6 @@ async def remove_user_wall_comment_vote(
 
     db.close()
     return Base.Answer(spent_time=timestamp() - t1)
-
-
-# see who voted for user's wall comment
 
 
 @comments_router.get("/g/s/user-profile/{uid}/comment/{commentId}/vote")

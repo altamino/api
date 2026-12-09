@@ -51,9 +51,9 @@ communities = APIRouter()
 communities.route_class = CachableRoute
 
 
-# ------------------------------------------------------------------ ACM pickers: members who can receive a role
+# ACM pickers: members who can receive a role
 
-# who is left out of each picker: people who already have that role (or a higher one)
+# members excluded from each picker: already hold that role or higher
 _ACM_CANDIDATES = {
     "vip-candidates": {"influencerInfo": {"$exists": False}},
     "curator-candidates": {"role": {"$nin": [100, 101, 102]}},
@@ -62,8 +62,7 @@ _ACM_CANDIDATES = {
 
 
 async def _acm_candidates(request, ndcId, type, q, start, size):
-    """ACM 'Select a Member' (add VIP / curator / leader) asked for these types and got 400.
-    Same audience and rights as the staff-only 'all' member list, minus who already holds the role."""
+    """ACM 'Select a Member' picker; staff-only list minus existing role holders."""
     import re
 
     t1 = timestamp()
@@ -192,13 +191,13 @@ async def _acm_name_search(request, ndcId, q, start, size):
         db.close()
 
 
-# ------------------------------------------------------------------ ACM: community icon and cover
+# ACM: community icon and cover
 
 MEDIA_HOSTS = ("media.altamino.top", "static.altamino.top")
 
 
 def _media_path(value):
-    """ACM sends a crop object {path, x, y, width, height, imageMatrix}; keep the uploaded URL."""
+    """Return the uploaded URL from an ACM crop object or plain string."""
     from urllib.parse import urlsplit
 
     if isinstance(value, list):
@@ -212,12 +211,11 @@ def _media_path(value):
     return path
 
 
-# ------------------------------------------------------------------ side panel: every page lives in level 1 or level 2
+# side panel: every page lives in level 1 or level 2
 
 
 def _complete_side_panel(community):
-    """ACM's Navigation Layout only drags pages between level1 and level2; level2 came back empty. Enabled
-    pages that are in neither level go to the end of level2 (Amino's 'more' section); a saved order keeps."""
+    """Append enabled pages missing from both levels to the end of level2."""
     try:
         conf = community.get("configuration") or {}
         nav = conf["appearance"]["leftSidePanel"]["navigation"]
@@ -270,7 +268,7 @@ async def humanreadable(request: Request, ndcIds: str = ""):
     )
 
 
-# communities you currently in
+# joined communities
 @communities.get("/g/s/community/joined")
 async def joined_communities(
     request: Request,
@@ -289,7 +287,6 @@ async def joined_communities(
             },
             spent_time=timestamp() - t1,
         )
-    # parse page token
     if pageToken:
         start = parse_page_token(pageToken, start)
     uid = request.state.session.get("uid")
@@ -311,7 +308,7 @@ async def joined_communities(
 
         q = q.strip()
         if q:
-            # фильтруем id по совпадению имени, сохраняя исходный порядок
+            # фильтруем id по имени, сохраняя порядок
             matched_cursor = table.find(
                 {
                     "id": {"$in": all_joined_ids},
@@ -365,7 +362,6 @@ async def joined_communities(
         }
     finally:
         db.close()
-    # print(result)
     return Base.Answer(
         result,
         spent_time=timestamp() - t1,
@@ -432,7 +428,7 @@ async def all_communities_list(
         mode = request.url.path.rsplit("/", 1)[-1]
         if mode == "suggested":
             mode = "general"
-        # "trending" is also the empty search screen: list the whole segment, joined ones included.
+        # "trending" is the empty-search screen: include joined communities
         if categoryId is not None and categoryId not in CATEGORY_IDS:
             return Errors.InvalidRequest()
         segment = await resolve_segment(db, uid, language, request)
@@ -534,13 +530,12 @@ async def _join_community_member(
     review_token: str | None = None,
     invitation_id: str | None = None,
 ):
-    """Internal join operation. Approval can only originate from a claimed server-side request."""
+    """Internal join; approval only from a claimed server-side request."""
     t1 = timestamp()
     if ndcId <= 0:
         return Errors.InvalidRequest(timestamp() - t1, lang=lang)
     db = await Database().init()
     try:
-        # checking if user is banned globally
         table_accounts = db.get(table="Users")
         account = await table_accounts.find_one({"id": trigger_uid})
         if not account:
@@ -580,7 +575,7 @@ async def _join_community_member(
             if not approval:
                 return Errors.NotEnoughRights(timestamp() - t1, lang=lang)
 
-        # adding profile info if not exist
+        # create per-community profile if missing
         table_community_users = db.get(f"x{ndcId}", "Users")
         user_info = await table_community_users.find_one({"id": trigger_uid})
 
@@ -595,14 +590,12 @@ async def _join_community_member(
             if not g_data:
                 return Errors.AccountNotExist(timestamp() - t1, lang=lang)
 
-            # prepare new profile data
             new_profile = g_data.copy()
             new_profile["whoFollows"] = []
             new_profile["following"] = []
             new_profile["wall"] = {}
             new_profile["reputation"] = 0
-            # Per-community progress and appearance start empty; the global account
-            # must not leak its check-in streak or cosmetic extensions into a join.
+            # reset per-community progress; don't leak global streak/cosmetics
             new_profile["consecutiveDaysOfCheckIns"] = 0
             new_profile["checkInHistory"] = {}
             new_profile["lastCheckInDate"] = None
@@ -610,7 +603,7 @@ async def _join_community_member(
 
             new_profile["role"] = (
                 0 if new_profile["role"] not in [555] else new_profile["role"]
-                # new_profile["role"] if role in [200, 201, 254] profile will be like "amino team" with altamino avatar ect in android
+                # keeping role in [200,201,254] shows "amino team" avatar on Android
             )
             for field in ["_id", "createdTime", "modifiedTime"]:
                 new_profile.pop(field, None)
@@ -619,7 +612,7 @@ async def _join_community_member(
             new_profile["createdTime"] = new_timestamp
             new_profile["modifiedTime"] = new_timestamp
 
-            # Parallel joins must not create two rows: $setOnInsert is idempotent.
+            # concurrent joins: $setOnInsert is idempotent
             await table_community_users.update_one(
                 {"id": trigger_uid},
                 {"$setOnInsert": new_profile},
@@ -629,7 +622,6 @@ async def _join_community_member(
                 await table_community_users.find_one({"id": trigger_uid}) or new_profile
             )
 
-        # update community profile that user joined
         await table_community_users.update_one(
             {"id": trigger_uid}, {"$set": {"status": 0}}
         )
@@ -640,7 +632,6 @@ async def _join_community_member(
                 {"$set": {"isVerified": True, "tagList": account.get("tagList", [])}},
             )
 
-        # update community
         await table_communities.update_one(
             {"id": ndcId},
             [
@@ -658,7 +649,6 @@ async def _join_community_member(
             ],
         )
 
-        # update global user info
         table_global_users = db.get(table="Users")
         await table_global_users.update_one(
             {"id": trigger_uid}, {"$addToSet": {"communityList": ndcId}}
@@ -718,7 +708,6 @@ async def leave_community(request: Request, ndcId: int):
                 spent_time=timestamp() - t1,
             )
 
-        # Update community: remove member
         await table_communities.update_one(
             {"id": ndcId},
             [
@@ -736,13 +725,11 @@ async def leave_community(request: Request, ndcId: int):
             ],
         )
 
-        # update global user info
         table_global_users = db.get(table="Users")
         await table_global_users.update_one(
             {"id": trigger_uid}, {"$pull": {"communityList": ndcId}}
         )
 
-        # update community user info
         table_xndc_users = db.get(f"x{ndcId}", "Users")
         user_info = await table_xndc_users.find_one({"id": trigger_uid})
         role = (
@@ -770,7 +757,6 @@ async def leave_community(request: Request, ndcId: int):
 
 
 # get community info
-# [GET] /g/s/community/{ndcId}
 
 
 @communities.get("/g/s/community/info")
@@ -786,8 +772,7 @@ async def get_community_info(request: Request, ndcId: int = 0):
         if not ndc_info:
             return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
 
-        # influencerList came from a community field nothing writes; fill it from the members marked with
-        # influencerInfo (POST /influencer/{uid}), otherwise ACM's VIP screen stays empty.
+        # fill influencerList from members with influencerInfo
         if ndcId > 0 and isinstance(ndc_info, dict):
             rows = (
                 db.get(f"x{ndcId}", "Users")
@@ -848,7 +833,7 @@ async def get_official_guidelines(
     except Exception as e:
         print("Cant get official guidelines via yaml!:", e)
         guideline = "[b]Oh no!\nSomething went wrong. Please try again later."
-        # maybe do not hardcode strings? we can parse ndclang, lookup i18n...
+        # ideally localise via ndclang/i18n instead of hardcoding
 
     return Base.Answer(
         {
@@ -901,8 +886,7 @@ async def get_community_profiles(
     size = size if 0 < size < 101 else 25
     start = max(0, start)
 
-    # The global directory (ndcId 0) is the whole user base; do not list it to
-    # anonymous callers.
+    # ndcId 0 = whole user base; hide from anonymous callers
     if ndcId == 0 and not request.state.session.get("validsession"):
         return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
 
@@ -916,7 +900,7 @@ async def get_community_profiles(
         "leaders": {"role": {"$in": [102, 100]}},
         "curators": {"role": 101},
         "recent": {"status": {"$nin": [9, 10, 5]}},
-        "summary": {"status": {"$nin": [9, 10, 5]}},  # banned, deleted, leaved
+        "summary": {"status": {"$nin": [9, 10, 5]}},  # banned, deleted, left
         "banned": {"status": 9},  # staff only, checked below
         "featured": {
             "featuredType": 4,
@@ -936,7 +920,7 @@ async def get_community_profiles(
 
     query = queries.get(type)
     if type == "uid":
-        # Native RTC participants resolve comma-separated account IDs here.
+        # native RTC: resolve comma-separated account IDs
         if not request.state.session.get("validsession"):
             return Errors.InvalidSession()
         from uuid import UUID
@@ -1010,7 +994,7 @@ async def get_community_profiles(
                     + ([community["agent"]] if community.get("agent") else [])
                 )
             )
-            # Staff-only list: current members, plus banned ones (also after they left) so they can be found and unbanned.
+            # staff-only: members plus banned (even after leaving) for unban
             query = {
                 "$or": [
                     {
@@ -1173,16 +1157,17 @@ def _unique_quick_targets(values):
 
 async def _quick_profiles(db, ndcId, uid, targets, online_only=False):
     users = []
+    anywhere = None
+    if online_only and not ndcId:
+        from helpers.presence import online_anywhere
+
+        anywhere = await online_anywhere()
     for target in _unique_quick_targets(targets)[:50]:
         if online_only:
-            redis = get_redis()
             if ndcId:
-                online = bool(await redis.exists(f"x{ndcId}:online:{target}"))
+                online = bool(await get_redis().exists(f"x{ndcId}:online:{target}"))
             else:
-                online = False
-                async for _ in redis.scan_iter(match=f"x*:online:{target}", count=512):
-                    online = True
-                    break
+                online = target in anywhere
             if not online:
                 continue
         p = await profile(db, ndcId, target, uid)
@@ -1351,20 +1336,13 @@ def _pattern_browsing(ndcId: str, kind: str, target_id: str) -> str:
     return f"x{ndcId}:browsing:{kind}:{target_id}:*"
 
 
-async def _get_browsing_uids(ndcId: str, kind: str, target_id: str | None) -> list[str]:
-    redis = get_redis()
-    pattern = _pattern_browsing(ndcId, kind, target_id or "-")
-    uids = []
-    async for key in redis.scan_iter(pattern, count=2048):
-        if isinstance(key, bytes):
-            key = key.decode()
-        uids.append(key.split(":")[-1])
-    return uids
+async def _get_browsing_uids(ndcId: int, kind: str, target_id: str | None) -> list[str]:
+    from helpers.presence_index import browsing_target
+
+    return sorted(await browsing_target(int(ndcId), kind, target_id or "-"))
 
 
 async def _get_online_uids(ndcId: int, topic: str | None = None) -> list[str]:
-    redis = get_redis()
-
     if topic and not topic.endswith(":online-members"):
         # ndtopic:x{ndcId}:users-browsing-blog-at:{uuid}
         parts = topic.split(":")
@@ -1374,13 +1352,9 @@ async def _get_online_uids(ndcId: int, topic: str | None = None) -> list[str]:
             return await _get_browsing_uids(ndcId, kind, target_id)
         return []
 
-    pattern = f"x{ndcId}:online:*"
-    uids = []
-    async for key in redis.scan_iter(pattern, count=2048):
-        if isinstance(key, bytes):
-            key = key.decode()
-        uids.append(key.split(":")[2])
-    return uids
+    from helpers.presence_index import community_online
+
+    return sorted(await community_online(ndcId))
 
 
 async def _get_profiles_for_live_layer(ndcId: int, uids: list[str]) -> list[dict]:
@@ -1492,7 +1466,7 @@ async def live_layer_topic(
         if viewer and viewer.get("status", 0) in (9, 10):
             return Errors.NotEnoughRights()
         if not viewer or viewer.get("status", 0) == 5:
-            # Visitors (never joined / left) may look at a public community's live layer, like its other pages.
+            # visitors (never joined/left) may view a public live layer
             community = await db.get(table="Communities").find_one(
                 {"id": effective_ndcId, "status": 0}, {"joinType": 1}
             )
@@ -1530,29 +1504,20 @@ async def live_layer_topic(
 
 
 async def _get_chatting_uids(ndcId: int) -> list[str]:
-    redis = get_redis()
-    pattern = f"x{ndcId}:chat:*:chatting"
-    uids = set()
-    async for key in redis.scan_iter(pattern, count=2048):
-        members = await redis.smembers(key)
-        uids.update(m.decode() if isinstance(m, bytes) else m for m in members)
-    return list(uids)
+    from helpers.presence_index import chatting
+
+    return sorted(await chatting(ndcId))
 
 
 async def _get_browsing_kind_uids(ndcId: int, kind: str) -> list[str]:
-    redis = get_redis()
-    pattern = f"x{ndcId}:browsing:{kind}:*:*"
-    uids = set()
-    async for key in redis.scan_iter(pattern, count=2048):
-        if isinstance(key, bytes):
-            key = key.decode()
-        uids.add(key.split(":")[-1])
-    return list(uids)
+    from helpers.presence_index import browsing
+
+    return sorted(await browsing(ndcId, kind))
 
 
 async def _homepage_topics(ndcId: int, viewer: str) -> list[dict]:
     topics = []
-    # Reuse a single activity scan across every topic for this homepage load.
+    # share one activity scan across all topics per homepage load
     raw_cache = {}
     for category in (
         "users-chatting",
@@ -1607,7 +1572,7 @@ async def reorder_communities(request: Request):
         or any(type(i) is not int or i <= 0 for i in ndcIdList)
     ):
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
-    # Dedupe while preserving the requested order.
+    # dedupe, preserving order
     ndcIdList = list(dict.fromkeys(ndcIdList))
 
     db = await Database().init()
@@ -1635,9 +1600,7 @@ async def reorder_communities(request: Request):
     )
 
 
-# looks like this request allows precheck if you can do it
-# for now it will be mocked
-# GET /api/v1/x1/s/user-profile/de838eb4-312c-4ba0-9d81-9aad3fc984e1/compose-eligible-check?objectType=chat-thread&objectSubtype=public
+# precheck stub; see GET .../compose-eligible-check
 @communities.get("/x{ndcId}/s/user-profile/{uid}/compose-eligible-check")
 @validauth_required
 async def compose_eligible_check(request: Request, ndcId: int, uid: str):
@@ -1648,7 +1611,7 @@ async def compose_eligible_check(request: Request, ndcId: int, uid: str):
     return Base.Answer()
 
 
-# Leader's Picks: native ACM and Amino clients use these same routes.
+# leader's Picks: shared by native ACM and Amino clients
 KINDRED_FIELD = "kindredCommunityIds"
 KINDRED_LIMIT = 25
 
@@ -1777,7 +1740,7 @@ async def add_leaders_choice(request: Request, ndcId: int):
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
         if not await table.find_one(public_filter() | {"id": target}, {"id": 1}):
             return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
-        # Compare-and-set preserves order and avoids lost updates during concurrent edits.
+        # compare-and-set preserves order and avoids lost updates
         for _ in range(5):
             ids = _kindred_ids(source)
             if target in ids:
@@ -1856,7 +1819,7 @@ async def reorder_leaders_choice(request: Request, ndcId: int):
         }
         if set(order) != visible:
             return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
-        # Preserve temporarily unavailable picks; they are never returned to the client.
+        # keep unavailable picks; never returned to client
         result = order + [i for i in ids if i not in visible]
         res = await table.update_one(
             {"id": ndcId, "status": 0, KINDRED_FIELD: source.get(KINDRED_FIELD)},
@@ -1889,7 +1852,7 @@ MAX_REP_PER_DAY_FROM_ACTIVE_TIME = REP_PER_MINUTE * 60 * MAX_ACTIVE_SECONDS_PER_
 MIN_SECONDS_BETWEEN_REPORTS = 20
 
 
-# ----stickers
+# stickers
 
 """
 types:
@@ -1939,7 +1902,7 @@ async def _shape_collection(
         if author:
             author = {**author, "role": 254}
     doc["author"] = author
-    # The APK reads uid(), restrictionInfo and ownershipInfo, not the storage columns.
+    # APK reads uid(), restrictionInfo, ownershipInfo, not storage columns
     doc["uid"] = creator_id or doc.get("uid")
     restriction = _restriction(
         price=doc.get("price", 0),
@@ -1948,8 +1911,7 @@ async def _shape_collection(
         discountValue=doc.get("discountValue"),
         availableDuration=doc.get("availableDuration", 0),
     )
-    # Native canUseSticker recognizes 3 (free), 4 (coins) and 2 (A+).
-    # Database FREE=1 is an acquisition rule, not a usable native pack restriction.
+    # canUseSticker 3=free 4=coins 2=A+; DB FREE=1 is only an acquisition rule
     if restriction["restrictType"] == 1 and not doc.get("price", 0):
         restriction["restrictType"] = 3
     doc["restrictionInfo"] = restriction
@@ -2066,8 +2028,7 @@ async def get_sticker_collection(
                 spent_time=timestamp() - t1, lang=request.state.lang
             )
 
-        # A personal pack (collectionType 2) belongs to one account. Other
-        # accounts may read it only if it was published (shared) somewhere.
+        # personal packs (type 2) are private unless shared
         viewer = request.state.session.get("uid")
         if (
             doc.get("collectionType") == 2
@@ -2155,8 +2116,7 @@ async def sticker_collections(
             query = {"status": 0, "isShared": True, "ndcId": ndcId, "collectionType": 3}
 
         else:
-            # Personal packs (collectionType 2) of other accounts stay private
-            # unless they were published (shared).
+            # other accounts' personal packs stay private unless shared
             query = {
                 "status": 0,
                 "ndcId": ndcId,
@@ -2172,7 +2132,7 @@ async def sticker_collections(
 
         total = await table.count_documents(query)
         items = []
-        # the community shared section follows the order its leaders set (sharedOrder), newest after
+        # community-shared follows leaders' sharedOrder, then newest
         sort = (
             [("sharedOrder", 1), ("createdTime", -1)]
             if type == "community-shared"
@@ -2341,8 +2301,7 @@ async def create_sticker_collection(
         is_staff = bool(global_user) and UserRole.is_global_staff(
             global_user.get("role", 0)
         )
-        # Only platform staff may publish to the official (global) catalog, and
-        # only staff choose the type; a member's pack is a community pack (3).
+        # only staff publish to the global catalog; member packs are community (3)
         if ndcId == 0 and not is_staff:
             return Errors.NotEnoughRights(
                 spent_time=timestamp() - t1, lang=request.state.lang
@@ -2363,7 +2322,7 @@ async def create_sticker_collection(
         table = db.get(table="StickerCollections")
         await table.insert_one(dict(collection))
 
-        # автор сразу владеет и активирует собственный пак
+        # автор сразу владеет и активирует свой пак
         await _grant_ownership(db, trigger_uid, collection_id, isActivated=True)
 
         result = await _shape_collection(
@@ -2459,8 +2418,7 @@ async def edit_sticker_collection(
                 return Errors.InvalidRequest(
                     spent_time=timestamp() - t1, lang=request.state.lang
                 )
-            # Changing the type (e.g. turning a personal pack into an official one)
-            # is staff-only; sending the same value is harmless.
+            # changing type is staff-only; same value is harmless
             if collection_type != doc.get("collectionType") and not is_staff:
                 return Errors.NotEnoughRights(
                     spent_time=timestamp() - t1, lang=request.state.lang
@@ -2582,7 +2540,7 @@ async def edit_sticker_collection(
         set_ops["modifiedTime"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
         if doc.get("collectionType") == 3 and doc.get("ndcId", 0) > 0:
-            # Edits cannot swap content after review. The pack owner can submit the new version.
+            # reviewed packs can't swap content; owner submits new version
             changed = any(
                 doc.get(k) != v for k, v in set_ops.items() if k != "modifiedTime"
             )
@@ -2666,7 +2624,7 @@ async def delete_sticker_collection(
 
         await table.delete_one({"collectionId": collectionId})
 
-        # чистим владение у всех, кто добавил себе этот пак
+        # чистим владение у всех, кто добавил пак
         await db.get(table="UserStoreItems").delete_many(
             {"objectType": StoreItemType.StickerCollection, "objectId": collectionId}
         )
@@ -2755,9 +2713,7 @@ async def _set_collection_activation(
                 {"$set": {"isActivated": activate}},
             )
         elif activate:
-            # Self-activation only adds a pack the account does not own yet, so it
-            # must be free and visible: paid, subscription-only or hidden packs
-            # have to go through the normal purchase flow.
+            # self-activation only adds unowned packs; they must be free and visible
             if doc.get("creatorId") != trigger_uid:
                 free = not doc.get("price") and doc.get("restrictType") in (
                     None,
@@ -2829,7 +2785,7 @@ async def tipping(request: Request, ndcId: int = 0):
         else str(uuid4())
     )
 
-    # remake it later
+    # replace this mapping later
     tables = {}
     for x in [
         BlogType.Basic,
@@ -2867,13 +2823,12 @@ async def tipping(request: Request, ndcId: int = 0):
         db.close()
         return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
-    # A tipped community post requires active membership: left (status 5) and banned
-    # members are read-only and must not move coins.
+    # tipping needs active membership; left/banned can't move coins
     if ndcId and not await is_member(db, ndcId, trigger_uid):
         db.close()
         return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
-    # Idempotency: a retried request with the same transactionId must not tip twice.
+    # idempotent: same transactionId must not tip twice
     tip_tx = db.get(table="TipTransactions")
     marker = await tip_tx.update_one(
         {"_id": transactionId},
@@ -2896,7 +2851,7 @@ async def tipping(request: Request, ndcId: int = 0):
             spent_time=timestamp() - t1,
         )
 
-    # Deduct from sender (only if the balance still covers it) and credit author
+    # debit sender (if balance covers) and credit author
     if author_uid:
         if not await coin_ledger.debit(db, trigger_uid, coins):
             db.close()
@@ -2924,8 +2879,7 @@ async def tipping(request: Request, ndcId: int = 0):
         db.close()
         return Errors.DataNotExist(spent_time=timestamp() - t1, lang=request.state.lang)
 
-    # Update blog tipInfo leaderboard. Atomic counters: concurrent tips must not
-    # overwrite each other. The document shape is unchanged.
+    # atomic tipInfo counters prevent concurrent overwrite; shape unchanged
     inc = await blogs_table.update_one(
         {"id": objectId, "tipInfo.tippersList.uid": trigger_uid},
         {
@@ -2989,7 +2943,7 @@ async def tipping(request: Request, ndcId: int = 0):
 
 
 GONE = [5, 9, 10, 11]  # left, banned, deleted, disabled
-# leaders, curators and the agent stay out of every ranking (staff competing with members is unfair)
+# staff (leaders/curators/agent) excluded from rankings
 STAFF_ROLES = [100, 101, 102]
 ELIGIBLE = {"status": {"$nin": GONE}, "role": {"$nin": STAFF_ROLES}}
 MAX_CHUNK = 3600
@@ -3002,7 +2956,7 @@ def _week_key(dt):
 
 
 def _covered_seconds(chunks, covered_until, now_ts):
-    """Seconds of the chunks after covered_until (each second once) and the new covered_until."""
+    """Count new covered seconds and return the new covered_until."""
     spans = []
     for chunk in chunks or []:
         if not isinstance(chunk, dict):
@@ -3053,9 +3007,7 @@ async def user_active_time(request: Request, ndcId: int = 0):
     db = await Database().init()
     try:
         table = db.get(f"x{ndcId}", "Users")
-        for _ in range(
-            3
-        ):  # another report of the same member may land at the same time: retry on top of it
+        for _ in range(3):  # retry if a concurrent report lands
             row = await table.find_one(
                 {"id": uid},
                 {
@@ -3145,8 +3097,7 @@ async def get_leaderboard(
         table = db.get(f"x{ndcId}", "Users")
         streaks = {}
         if rankingType == 4:
-            # Rank by the streak stored on the member row (kept current on every
-            # check-in) so the whole collection is never loaded into memory.
+            # rank by stored streak to avoid loading whole collection
             today = date_str(server_today())
             yesterday = date_str(server_today() - timedelta(days=1))
             query = {
@@ -3195,8 +3146,7 @@ async def get_leaderboard(
                 item["consecutiveCheckInDays"] = streaks[item["id"]]
             info = User.GetUserInfo(item, ndcId=ndcId, triggerUserId=viewer)
             if isinstance(info, dict):
-                # The app shows activeTime (int, seconds) as "N+ mins"; the stored activeTime is a per-day map,
-                # so send the minutes of the board being shown (today for daily, this week otherwise).
+                # app expects activeTime in seconds; send minutes for the shown board
                 minutes = (
                     item.get("minutesPerWeek" if rankingType == 2 else "minutesPerDay")
                     or 0
@@ -3246,7 +3196,7 @@ async def acm_native_configuration(request: Request, ndcId: int):
             try:
                 conf = apply_config(old, data)
             except (TypeError, ValueError, KeyError, AttributeError) as error:
-                # Diagnostics only: never log values, IDs, credentials, or arbitrary text.
+                # diagnostics only: never log values, IDs, or arbitrary text
                 import logging
                 import re
 
@@ -3342,9 +3292,7 @@ async def acm_native_settings(request: Request, ndcId: int):
             if "mediaList" in data:
                 updates["guidelineMediaList"] = _native_media(data["mediaList"])
         else:
-            # Native ACM uploads media first, then sends a crop object plus
-            # transport metadata (uid and timestamp). Validate every setting
-            # before the single community update.
+            # ACM uploads media first, then sends crop + metadata; validate before update
             if "icon" in data:
                 updates["icon"] = _media_path(data["icon"])
             if "promotionalMediaList" in data:
@@ -3396,7 +3344,7 @@ async def acm_native_settings(request: Request, ndcId: int):
                     for t in topics
                 ):
                     raise ValueError
-                # Store JSON-shaped native topic entries; prevent database operators and excessive data.
+                # native topics as JSON; block $ operators and oversized data
                 import json
 
                 if len(json.dumps(topics, ensure_ascii=False)) > 20000:
@@ -3427,7 +3375,7 @@ async def acm_native_settings(request: Request, ndcId: int):
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
         table = db.get(table="Communities")
         if "aminoId" in updates:
-            # Restrict community link changes to the agent, not ordinary leaders.
+            # only the agent may change the community link
             if source.get("agent") != uid:
                 return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
             if await table.find_one(
@@ -3473,7 +3421,7 @@ async def acm_min_info(request: Request, ndcId: int):
         db.close()
 
 
-# Native ACM statistics, based exclusively on recorded data.
+# native ACM stats from recorded data only
 async def _acm_stats_access(db, ndcId, uid):
 
     if not uid or ndcId <= 0:
@@ -3772,7 +3720,7 @@ async def acm_topic_suggestions(
                 "communityCount": 0,
             }
         if q:
-            # Only suggest tags already publicly discoverable in this language.
+            # only tags already publicly discoverable in this language
             pipeline = [
                 {"$match": public_filter(lang)},
                 {"$unwind": "$userAddedTopicList"},
@@ -3846,8 +3794,7 @@ async def acm_native_configuration_read(request: Request, ndcId: int):
         db.close()
 
 
-# ================================================================== community membership requests, role
-# invitations and the shared-sticker section (merged from the former gap_community router)
+# membership requests, role invitations, shared stickers
 
 
 def _uid(request):
@@ -3886,7 +3833,7 @@ async def _review_allowed(db, ndcId, uid):
 
 @communities.post("/x{ndcId}/s/community/membership-request")
 async def membership_request(request: Request, ndcId: int):
-    """Create a real pending application. Open communities retain immediate joining."""
+    """Create a pending application; open communities still join immediately."""
     from routers.communities import join_community
 
     t1 = timestamp()
@@ -4131,7 +4078,7 @@ async def membership_request_review(request: Request, ndcId: int, requestId: str
 
 @communities.get("/x{ndcId}/s/community/probation-log")
 async def probation_log(request: Request, ndcId: int, start: int = 0, size: int = 25):
-    """Probation (read-only period for new members) is not used by AltAmino: nothing to prompt."""
+    """Probation is unused in AltAmino; nothing to prompt."""
     t1 = timestamp()
     return Base.Answer(
         {"communityProbationLogCount": 0, "communityProbationLogList": []},
@@ -4183,7 +4130,7 @@ _TEMPLATES = {
 
 @communities.get("/x{ndcId}/s/admin/message-template")
 async def message_templates(request: Request, ndcId: int):
-    """Ready-made texts for the staff message composer (leaders/curators only)."""
+    """Ready-made texts for the staff message composer."""
     t1 = timestamp()
     uid = _uid(request)
     if not uid:
@@ -4206,7 +4153,7 @@ async def message_templates(request: Request, ndcId: int):
     )
 
 
-# Native role invitations. Only server-created notices can grant roles.
+# native role invites; only server-created notices grant roles
 ROLE_INVITE_KIND = "acm-role-invitation-v1"
 ROLE_INVITE_TYPES = {"leader": 1, "curator": 2}
 
@@ -4427,7 +4374,7 @@ async def notice_action(request: Request, noticeId: str, action: str, ndcId: int
         if row.get("status") == desired:
             return Base.Answer(spent_time=timestamp() - t1)
         if row.get("kind") != ROLE_INVITE_KIND:
-            # Non-role notices retain their existing acknowledgment behavior.
+            # non-role notices keep plain acknowledgment behavior
             result = await table.update_one(
                 {"id": noticeId, "targetUid": uid}, {"$set": {"status": desired}}
             )
@@ -4501,7 +4448,7 @@ async def notice_action(request: Request, noticeId: str, action: str, ndcId: int
         db.close()
 
 
-# ------------------------------------------------------------------ community shared stickers section
+# community shared stickers section
 
 
 async def _sticker_manager(request, ndcId, t1):
@@ -4550,7 +4497,7 @@ async def shared_stickers_reorder(request: Request, sectionId: str, ndcId: int):
 async def shared_stickers_remove(
     request: Request, sectionId: str, collectionId: str, ndcId: int
 ):
-    """Take a pack off the community's shared section; its owner keeps it."""
+    """Unshare a pack from the community; owner keeps it."""
     t1 = timestamp()
     db, error = await _sticker_manager(request, ndcId, t1)
     if error:
@@ -4570,8 +4517,7 @@ async def shared_stickers_remove(
         db.close()
 
 
-# ================================================================== ACM official listing review and
-# global profile lookup (merged from the former gap_acm router)
+# ACM official listing review and global profile lookup
 
 
 STATUS_NONE, STATUS_PENDING, STATUS_APPROVED, STATUS_REJECTED = 0, 1, 2, 3
@@ -4610,7 +4556,7 @@ async def listing_alert(request: Request, ndcId: int):
 async def review_requests(
     request: Request, ndcId: int, start: int = 0, size: int = 25, status: str = "all"
 ):
-    """Latest listing review request; a community that is listed and never asked counts as approved."""
+    """Latest review request; a listed community that never asked counts as approved."""
     t1 = timestamp()
     db = await Database().init()
     try:
@@ -4659,8 +4605,7 @@ async def review_requests(
 
 @communities.post("/x{ndcId}/s/community/review-request")
 async def submit_review_request(request: Request, ndcId: int):
-    """Leader asks to be listed again. Stored as pending for the AltAmino team; a listed community is
-    already in Discover, so its request is answered as approved right away."""
+    """Leader requests re-listing; stored pending, or approved immediately if already listed."""
     t1 = timestamp()
     db = await Database().init()
     try:
@@ -4695,7 +4640,7 @@ async def submit_review_request(request: Request, ndcId: int):
 async def global_profiles(
     request: Request, type: str = "", q: str = "", start: int = 0, size: int = 25
 ):
-    """Global variant of the member lookup by ids (type=uid, used by voice/video chat participants)."""
+    """Global member lookup by ids (type=uid; used by voice/video chats)."""
     from uuid import UUID
 
     t1 = timestamp()

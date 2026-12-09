@@ -1,16 +1,10 @@
-"""Native global chat recommendations across discoverable public communities.
+"""Native global chat recommendations from discoverable communities, backed by live leases, never private or hidden."""
 
-Feeds com.narvii.chat.global.chat.RecommendChatAdapter using real live
-channel leases; never show private, banned, fans-only or hidden rooms.
-"""
-
-import json
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from helpers.community_ranking import public_filter
 from helpers.database.mongo import Database
-from helpers.database.redis import get as get_redis
 from helpers.functions import calculate_page_tokens
 from helpers.native_access import NativeAccess, NativeError
 from objects import Base, Errors
@@ -29,18 +23,14 @@ def recent_members(state, cutoff):
         uid, seen = member.get("uid"), member.get("lastSeen")
         if not isinstance(uid, str) or not isinstance(seen, datetime):
             continue
-        seen = (
-            seen.replace(tzinfo=timezone.utc)
-            if seen.tzinfo is None
-            else seen.astimezone(timezone.utc)
-        )
+        seen = seen.replace(tzinfo=UTC) if seen.tzinfo is None else seen.astimezone(UTC)
         if seen > cutoff:
             found.add(uid)
     return found
 
 
 async def _candidates(db, viewer, cutoff):
-    # Find live rooms across ALL communities, not just the Global x0 database.
+    # live rooms across all communities, not just the global x0 db
     cursor = (
         db.get(table="WsChannelState")
         .find(
@@ -75,35 +65,22 @@ async def _candidates(db, viewer, cutoff):
         )
         target["uids"].update(ids)
 
-    # Retain original Global public chat discovery for users who are actively
-    # chatting in x0 even when the room does not have a live voice channel.
-    # Read leases in bounded mget batches instead of one Redis round trip each.
-    redis = get_redis()
-    keys = []
-    async for key in redis.scan_iter(match="x0:activity:*", count=2048):
-        keys.append(key)
-        if len(keys) >= 128:
-            await _merge_activities(db, redis, live, keys)
-            keys = []
-    if keys:
-        await _merge_activities(db, redis, live, keys)
+    # keep x0 discovery for active users without a live voice channel
+    from helpers.presence_index import activity
+
+    await _merge_activities(db, await activity(0), live)
     return live
 
 
-async def _merge_activities(db, redis, live, keys):
-    # Bound reads to one fresh lease/ACL snapshot, never cached across feeds.
+async def _merge_activities(db, entries, live):
+    # bound reads to one fresh lease/ACL snapshot, never cached across feeds
     from helpers.native_access import native_id
 
     activities = []
-    for raw in await redis.mget(keys):
-        try:
-            entry = json.loads(raw) if raw else {}
-        except (TypeError, ValueError):
-            continue
+    for entry in entries:
         path = entry.get("path")
         if (
-            not entry.get("visible")
-            or not isinstance(path, str)
+            not isinstance(path, str)
             or not path.startswith("chat-thread/")
             or not ({"Chatting", "Browsing"} & set(entry.get("actions") or []))
         ):
@@ -180,8 +157,7 @@ async def _eligible_rows(db, viewer, candidates):
         ]
         if valid:
             rows.append((ndc, room, valid, item["live"]))
-    # Fresh authorization is shared only within this one feed operation. Reuse
-    # the existing bounded batch ACL reader, never cached snapshots or DTOs.
+    # fresh auth for this feed only; reuse the bounded batch ACL reader
     targets = defaultdict(set)
     for ndc, room, uids, is_live in rows:
         targets[ndc].update(uids)
@@ -212,12 +188,11 @@ async def global_public_chats(request, start=0, size=20):
             await access.account(viewer, 0)
         except NativeError:
             return Errors.NotEnoughRights()
-        cutoff = datetime.now(timezone.utc) - timedelta(seconds=90)
+        cutoff = datetime.now(UTC) - timedelta(seconds=90)
         candidates = await _candidates(db, viewer, cutoff)
         rows, public = await _eligible_rows(db, viewer, candidates)
         threads, profile_mapping, community_mapping = [], {}, {}
-        # The native RecommendChatAdapter displays at most four cards.
-        # Still respect pagination for all other callers of the endpoint.
+        # adapter shows four cards; still honor pagination for other callers
         for ndc, room, uids, is_live in rows[start : start + size]:
             from routers.live_detail import _profiles
 
@@ -227,9 +202,8 @@ async def global_public_chats(request, start=0, size=20):
             chat = await Chat.Info(room, connection=db, ndcId=ndc, trigger_uid=viewer)
             if not chat:
                 continue
-            # Native HangoutListAdapter only renders community attribution when
-            # ChatThread.publishToGlobal == 1. Mark the recommended card as
-            # Global-discoverable without changing the room publication setting.
+            # HangoutListAdapter shows attribution only when publishToGlobal == 1
+            # set it on the card without changing the room publication setting
             if ndc:
                 chat["publishToGlobal"] = 1
             threads.append(chat)

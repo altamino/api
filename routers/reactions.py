@@ -1,27 +1,19 @@
-"""Emoji / sticker reactions shared by the original client and compatible clients.
+"""Emoji/sticker reactions; include before routers.chats so its catch-all POST cannot swallow .../reaction."""
 
-Up to twelve distinct reactions per person and target; POST adds, PUT replaces the person's
-reactions, DELETE removes one by key. Responses carry the authoritative reactionList with
-the reader's own selection. Message routes support global and community chats; the separate
-reaction-users route returns paginated public profiles after the same access checks.
-
-This router must be included BEFORE routers.chats: chats has a catch-all
-POST /chat/thread/{id}/message/{id}/{admin} that would otherwise receive .../reaction.
-"""
-
-from time import time as timestamp
-from hashlib import sha256
 from contextlib import asynccontextmanager
+from hashlib import sha256
+from time import time as timestamp
 
 from fastapi import APIRouter, Request
+from redis.exceptions import LockError
 
+from helpers import reaction_cache
 from helpers.community_access import is_member, now_iso
 from helpers.database.mongo import Database
 from helpers.database.redis import get as get_redis
-from helpers.fan_access import can_use_fans_chat, can_read_fan_content
-from redis.exceptions import LockError
 from helpers.decorators.turtlelimit import TurtleTime, turtlelimiter
 from helpers.decorators.validauth import validauth_required
+from helpers.fan_access import can_read_fan_content, can_use_fans_chat
 from helpers.routers.cachable import CachableRoute
 from objects import Base, Errors
 
@@ -50,32 +42,6 @@ def _reaction_fields(data, uid):
     if kind == "emoji" and (len(value) > 64 or not any(ord(c) > 127 for c in value)):
         return None
     return kind, value
-
-
-async def _summary(db, ndcId: int, target: str, viewer: str) -> list:
-    out: dict[str, dict] = {}
-    seen = set()
-    async for row in (
-        db.get(f"x{ndcId}", "Reactions").find({"target": target}).sort("createdTime", 1)
-    ):
-        identity = (row.get("uid"), row.get("key"))
-        if identity in seen:
-            continue  # tolerate duplicate legacy rows without counting a person twice
-        seen.add(identity)
-        item = out.setdefault(
-            row["key"],
-            {
-                "key": row["key"],
-                "kind": row["kind"],
-                "value": row["value"],
-                "icon": row.get("icon"),
-                "count": 0,
-                "selected": False,
-            },
-        )
-        item["count"] += 1
-        item["selected"] = item["selected"] or row["uid"] == viewer
-    return list(out.values())
 
 
 async def message_summaries(
@@ -113,8 +79,26 @@ async def message_summaries(
     return {m: list(v.values()) for m, v in out.items()}
 
 
+def _chat_access_fields(uid: str) -> dict:
+    """Only what the checks below read; uid lists come back holding at most the caller."""
+    caller = {"$elemMatch": {"$eq": uid}}
+    return {
+        "_id": 0,
+        "status": 1,
+        "chatType": 1,
+        "fansOnly": 1,
+        "hostId": 1,
+        "cohostsIds": 1,
+        "memberList": caller,
+        "invitedList": caller,
+        "bannedUids": caller,
+    }
+
+
 async def _message_chat(db, ndcId: int, chatId: str, uid: str):
-    chat = await db.get(f"x{ndcId}", "Chats").find_one({"id": chatId})
+    chat = await db.get(f"x{ndcId}", "Chats").find_one(
+        {"id": chatId}, _chat_access_fields(uid)
+    )
     if not chat or chat.get("status", 0) != 0 or uid in (chat.get("bannedUids") or []):
         return None
     if uid not in (chat.get("memberList") or []):
@@ -169,8 +153,7 @@ async def _handle(
         target = await resolve(db, uid)
         if target is None:
             if request.method == "GET":
-                # system messages, private chats you are not in: nothing to show, not an error
-                # (the app asks once per visible message and used to collect a 400 for each)
+                # nothing to show isn't an error; the app queries every message
                 return Base.Answer(
                     {
                         **result_key,
@@ -193,7 +176,7 @@ async def _handle(
             key = f"{kind}:{value}"
             icon = None
             if kind == "sticker":
-                # any published sticker (built-in or a pack's); reacting needs no ownership of the pack
+                # any published sticker; reacting needs no ownership of the pack
                 pack = await db.get(table="StickerCollections").find_one(
                     {"stickerList.stickerId": value, "status": 0}, {"stickerList.$": 1}
                 )
@@ -218,39 +201,52 @@ async def _handle(
                         timestamp() - t1, lang=request.state.lang
                     )
                 row_id = sha256(f"{target}\0{uid}\0{key}".encode()).hexdigest()
-                # Insert before removing the previous selection: an insert failure must not erase it.
-                await table.update_one(
-                    {"target": target, "uid": uid, "key": key},
-                    {
-                        "$setOnInsert": {
-                            "_id": row_id,
-                            "kind": kind,
-                            "value": value,
-                            "icon": icon,
-                            "createdTime": now_iso(),
-                        }
-                    },
-                    upsert=True,
-                )
-                if request.method == "PUT":
-                    await table.delete_many(
-                        {"target": target, "uid": uid, "key": {"$ne": key}}
+                try:
+                    # insert first; a failed insert must not erase the old selection
+                    await table.update_one(
+                        {"target": target, "uid": uid, "key": key},
+                        {
+                            "$setOnInsert": {
+                                "_id": row_id,
+                                "kind": kind,
+                                "value": value,
+                                "icon": icon,
+                                "createdTime": now_iso(),
+                            }
+                        },
+                        upsert=True,
                     )
+                    if request.method == "PUT":
+                        await table.delete_many(
+                            {"target": target, "uid": uid, "key": {"$ne": key}}
+                        )
+                finally:
+                    # before the websocket invalidation, so refetches see the new version
+                    version = await reaction_cache.bump(ndcId, target)
         elif request.method == "DELETE":
             async with _mutation_lock(ndcId, target, uid):
-                await table.delete_many(
-                    {"target": target, "uid": uid, "key": reaction_key}
-                )
+                try:
+                    await table.delete_many(
+                        {"target": target, "uid": uid, "key": reaction_key}
+                    )
+                finally:
+                    version = await reaction_cache.bump(ndcId, target)
         if request.method in ("POST", "PUT", "DELETE") and result_key.get("messageId"):
             from helpers.reaction_updates import invalidate_message
 
             await invalidate_message(
                 ndcId, result_key["threadId"], result_key["messageId"]
             )
+        if request.method == "GET":
+            reaction_list = await reaction_cache.summary(db, ndcId, target, uid)
+        else:
+            reaction_list = await reaction_cache.summary_after_write(
+                db, ndcId, target, uid, version
+            )
         return Base.Answer(
             {
                 **result_key,
-                "reactionList": await _summary(db, ndcId, target, uid),
+                "reactionList": reaction_list,
                 "maxReactionsPerUser": MAX_PER_USER,
             },
             spent_time=timestamp() - t1,
@@ -267,7 +263,7 @@ async def _handle(
 @reactions.post("/g/s/chat/thread/{chatId}/message/{messageId}/reaction")
 @reactions.put("/x{ndcId}/s/chat/thread/{chatId}/message/{messageId}/reaction")
 @reactions.put("/g/s/chat/thread/{chatId}/message/{messageId}/reaction")
-@turtlelimiter(limit=20, period=TurtleTime.minute, tag="reaction")
+@turtlelimiter(limit=20, period=TurtleTime.minute, tag="reaction", reaction_reads=True)
 @validauth_required
 async def message_reaction(
     request: Request, chatId: str, messageId: str, ndcId: int = 0
@@ -332,7 +328,7 @@ async def reaction_users(
         query = {"target": target}
         if key:
             query["key"] = key
-        # Group legacy duplicates before pagination, never expose session/account documents.
+        # group legacy duplicates before paging; never expose account docs
         pipeline = [
             {"$match": query},
             {"$group": {"_id": "$uid", "keys": {"$addToSet": "$key"}}},
@@ -419,11 +415,7 @@ async def delete_blog_reaction(
 async def reaction_batch(
     request: Request, chatId: str, messageIds: str = "", ndcId: int = 0
 ):
-    """Up to 100 visible-message summaries with the same fresh access checks as GET /reaction.
-
-    Missing, withdrawn and unreadable targets all map to an empty summary. No
-    message body or reaction participants are exposed by this endpoint.
-    """
+    """Up to 100 visible-message summaries, same access checks as GET /reaction; missing/unreadable targets map to empty."""
     t1 = timestamp()
     ids = list(dict.fromkeys(messageIds.split(",")))
     if (

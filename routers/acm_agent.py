@@ -67,7 +67,7 @@ async def finish_transfer(db, ndc):
         or new not in (com.get("memberList") or [])
         or b.get("role") not in (UserRole.Leader, UserRole.Agent)
     ):
-        # Recover the old owner only if still eligible; never elevate a banned user.
+        # recover old owner only if eligible; never elevate a banned user
         if not a or a.get("role") not in (UserRole.Leader, UserRole.Agent):
             log.error("Agent transfer requires staff review for community %s", ndc)
             return False
@@ -118,7 +118,7 @@ async def finish_transfer(db, ndc):
             return False
     elif com.get("agent") != new:
         return False
-    # No second agent role can be installed before the old one is demoted.
+    # no second agent role can be installed before the old one is demoted
     if not (
         await users.update_one(
             {
@@ -269,7 +269,7 @@ async def respond(db, request, ndc, row, action):
             or uid not in (com.get("memberList") or [])
         ):
             return Errors.NotEnoughRights(lang=request.state.lang)
-        # Persist recipient authorization before changing either role.
+        # persist recipient authorization before changing either role
         journal = {"old": old, "new": uid, "noticeId": nid, "acceptedTime": now_iso()}
         result = await coms.update_one(
             {

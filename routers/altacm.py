@@ -17,7 +17,7 @@ from objects.types import UserRole
 altacm = APIRouter()
 altacm.route_class = CachableRoute
 
-# Local role order for "may X act on Y" checks inside a community.
+# local role order for "may X act on Y" checks
 LOCAL_RANK = {
     UserRole.User: 0,
     UserRole.Curator: 1,
@@ -29,7 +29,7 @@ LOCAL_RANK = {
 async def _audit(
     db, actor_uid, actor_role, object_id, object_type, operation, *, reason=""
 ):
-    """Best-effort moderation-journal entry for a community-admin action."""
+    """Best-effort moderation journal entry."""
     try:
         await db.get("x0", "ModerationHistory").insert_one(
             ModelFabric.Construct(
@@ -150,12 +150,11 @@ async def promotions(request: Request, ndcId: int, userId: str):
         actor_role = local_user.get("role", 0) if local_user else 0
 
         if not is_god:
-            # A local admin may only act on a strictly lower local role: a leader
-            # must not demote another leader or the agent.
+            # local admin may only act on a strictly lower role
             if LOCAL_RANK.get(target_role, 0) >= LOCAL_RANK.get(actor_role, 0):
                 return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
         elif target_role in UserRole.GODS:
-            # Do not let global staff rewrite another global-staff community row.
+            # never let global staff rewrite another global-staff row
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
         if role == UserRole.Agent:
@@ -174,7 +173,7 @@ async def promotions(request: Request, ndcId: int, userId: str):
                 {"id": ndcId}, {"$set": {"agent": userId}}
             )
         elif target_role == UserRole.Agent and role != UserRole.Agent:
-            # Demoting the current agent: stop naming them as the community agent.
+            # demoting the agent: clear the community's agent field
             await communities_table.update_one(
                 {"id": ndcId, "agent": userId}, {"$set": {"agent": ""}}
             )
@@ -197,8 +196,7 @@ async def promotions(request: Request, ndcId: int, userId: str):
         db.close()
 
 
-# Native ACM has no community-creation UI in AltAmino.
-# Creation remains available to authorized platform admins through AltACM.
+# native ACM creation is disabled; AltACM allows authorized admins
 def _platform_admin(user):
     return bool(
         user
@@ -374,7 +372,7 @@ async def create_community(request: Request):
             {"$addToSet": {"communityList": ndcId}},
         )
 
-        # The new community must accept writes on every worker immediately.
+        # the new community must accept writes on every worker immediately
         from helpers.community_registry import add as registry_add
 
         await registry_add(ndcId)
@@ -401,15 +399,10 @@ async def create_community(request: Request):
 async def destroy_community(request: Request, ndcId: int):
     t1 = timestamp()
 
-    # how you dare destroying community!
-    #
-    # btw it can helps if there is some
-    # malicious community going around
-    # that can hurt us in any ways
+    # soft-delete a malicious community; purged later
 
     trigger_uid = request.state.session["uid"]
 
-    # do you even have rights to do this act?
     if ndcId <= 0:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     db = await Database().init()
@@ -427,9 +420,7 @@ async def destroy_community(request: Request, ndcId: int):
             html_status_code=403,
             api_message=MESSAGES.get(lang, MESSAGES["en"]),
         )
-    # well.. fine. we will soft-delete the community and purge it later.
-    # Data is kept for a while so a mistake or a compromised account does not
-    # destroy a community irreversibly; only communities marked here are purged.
+    # soft-delete; kept briefly so mistakes stay reversible
     ndclist_table = db.get(table="Communities")
     await ndclist_table.update_one(
         {"id": ndcId},
@@ -442,7 +433,7 @@ async def destroy_community(request: Request, ndcId: int):
         },
     )
 
-    # Hide it from members' lists right away.
+    # hide it from members' lists right away
     condition = {"communityList": ndcId}
     await sensitive_table.update_many(condition, {"$pull": condition})
 
@@ -462,7 +453,7 @@ async def destroy_community(request: Request, ndcId: int):
     except Exception:
         pass
 
-    # Stop accepting writes to the destroyed community on every worker.
+    # stop writes to the destroyed community on every worker
     from helpers.community_registry import discard as registry_discard
 
     await registry_discard(ndcId)
@@ -505,8 +496,7 @@ async def edit_community(request: Request, ndcId: int = 0):
             "modifiedTime": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
 
-        # Validate every field: only strings, our own media links, ints where ints
-        # belong. A foreign media link is ignored (never written over the field).
+        # validate fields; foreign media links are ignored
         for key in (
             "name",
             "aminoId",
@@ -864,7 +854,7 @@ async def get_modules_schema(request: Request, ndcId: int):
         field_defs = {}
         for field, (ftype, default) in fields.items():
             type_name = ftype if isinstance(ftype, str) else ftype.__name__
-            # текущее значение по dot-path (avChat.videoEnabled)
+            # текущее значение по dot-path
             if "." in field:
                 parent, child = field.split(".", 1)
                 current = (
@@ -1089,7 +1079,7 @@ async def managed_communities(
     pageToken: str | None = None,
     q: str = "",
 ):
-    """ACM's native management list. Only active leaders and agents are included."""
+    """ACM management list: active leaders/agents only."""
     from helpers.functions import calculate_page_tokens, parse_page_token
 
     t1 = timestamp()

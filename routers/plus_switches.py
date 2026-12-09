@@ -1,9 +1,4 @@
-"""Amino+ switches (helpers/plus_switch.py): the team locks/unlocks each A+ feature, live, without an app update.
-
-GET  /g/s/altteam/plus-features                 -> {featureList: [{key, name, plusOnly, default}]}   (global staff)
-POST /g/s/altteam/plus-features  {key, plusOnly} -> sets one switch (global staff, audited)
-GET  /g/s/plus-features                          -> {features: {key: plusOnly}}  (for the apps)
-"""
+"""Amino+ feature switches: the team toggles each A+ feature live, with no app update required."""
 
 from time import time as timestamp
 

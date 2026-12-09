@@ -11,12 +11,10 @@ def _env_bool(name: str, default) -> bool:
 
 
 class Config:
-    """
-    Config class that contains all configuration variables from ENV.
-    """
+    """All configuration variables from ENV."""
 
     # static values
-    LANG_SEGMENTS = ["en", "ru", "es", "ar", "pt", "zh-Hans", "fr"]
+    LANG_SEGMENTS = ("en", "ru", "es", "ar", "pt", "fr", "zh-Hans")
 
     # database connection settings (required)
     REDIS_CONNECTION_STRING = environ.get("REDIS_CONNECTION_STRING")
@@ -30,8 +28,7 @@ class Config:
     S3_ENDPOINT_URL = environ.get("S3_ENDPOINT_URL")
     S3_BUCKET_NAME = environ.get("S3_BUCKET_NAME")
     MEDIA_BASE_URL = environ.get("MEDIA_BASE_URL")
-    # i think it can be static
-    # why you need to change them?
+    # fixed folder layout
     S3_UPLOADS_FOLDER = "user-uploads/"
     S3_IMAGES_FOLDER = S3_UPLOADS_FOLDER + "images/"
     S3_VOICES_FOLDER = S3_UPLOADS_FOLDER + "voices/"
@@ -40,31 +37,29 @@ class Config:
 
     # maximums settings (optional to configure)
     MAX_FILE_SIZE = int(environ.get("MAX_FILE_SIZE", 5000000))
-    # Images get their own (larger) ceiling; base64 length is 4/3 of the bytes.
+    # images get a larger ceiling; base64 is 4/3 of the bytes
     MAX_IMAGE_FILE_SIZE = 20 * 1024 * 1024
     MAX_IMAGE_BASE64_SIZE = 4 * ((MAX_IMAGE_FILE_SIZE + 2) // 3)
     MAX_TEXT_SIZE = int(environ.get("MAX_TEXT_SIZE", 2000))
-    # hard ceiling for any request body (videos are the largest legit payload)
+    # hard cap for any request body (videos are the largest legit payload)
     MAX_REQUEST_BODY = int(environ.get("MAX_REQUEST_BODY", 32 * 1024 * 1024))
-    # max seconds a single activity report may credit (bounded by real elapsed time)
+    # max seconds one activity report may credit (bounded by elapsed time)
     ACTIVE_REPORT_MAX_INTERVAL = int(environ.get("ACTIVE_REPORT_MAX_INTERVAL", 300))
 
-    # email settings (optional but required if ENABLE_EMAIL is True and if its prod server)
+    # email settings (required if ENABLE_EMAIL is True in prod)
     ENABLE_EMAIL = _env_bool("ENABLE_EMAIL", True)
-    # if disabled, any code can be used + no email will be sended
+    # disabled: any code works and no email is sent
     SMTP_SERVER = environ.get("SMTP_SERVER")
     SMTP_PORT = environ.get("SMTP_PORT")
     SMTP_USER = environ.get("SMTP_USER")
     SMTP_PSWD = environ.get("SMTP_PSWD")
     SMTP_SNDR = environ.get("SMTP_SNDR")
-    # [WARNING]
-    # might be deprecated soon since mostly we use default ports in the internet
-    # for now it's here for backward compatibility and to avoid breaking changes
-    SMTP_STARTTLS = environ.get("SMTP_STARTTLS", "true").lower() in ["true", "1"]
-    SMTP_SSL = environ.get("SMTP_SSL", "").lower() in ["true", "1"]
+    # [WARNING] maybe deprecated soon; kept for backward compatibility
+    SMTP_STARTTLS = _env_bool("SMTP_STARTTLS", True)
+    SMTP_SSL = _env_bool("SMTP_SSL", True)
 
     # aquarium encryption keys (required)
-    AETHER_KEY = environ.get("AETHER_KEY")  # optional
+    AETHER_KEY = environ.get("AETHER_KEY")
     FISH_KEY = environ.get("FISH_KEY")  # optional
     FERNET_KEY = environ.get("FERNET_KEY")
     PASSWORD_SALT = environ.get("PASSWORD_SALT")
@@ -92,8 +87,7 @@ class Config:
     BBNONSFW_API_KEY = environ.get("BBNONSFW_API_KEY")
     BBNONSFW_API_URL = environ.get("BBNONSFW_API_URL")
 
-    # bbnospam (optional but by default disabled)
-    # not implemented yet but in future will, so.. just boilerplate code
+    # bbnospam (disabled by default, not implemented yet)
     ENABLE_BBNOSPAM = _env_bool("ENABLE_BBNOSPAM", False)
     BBNOSPAM_API_KEY = environ.get("BBNOSPAM_API_KEY")
     BBNOSPAM_API_URL = environ.get("BBNOSPAM_API_URL")
@@ -106,17 +100,7 @@ class Config:
 
     @classmethod
     def validate(cls) -> None:
-        """Fail fast on a configuration that silently weakens a protection.
-
-        Blake() uses PASSWORD_SALT as the hash key. If it is missing the key is
-        None and every password hash becomes unkeyed: anyone holding the database
-        could crack passwords without any secret at all.
-
-        Aether() uses AETHER_KEY to build the inspectors used by turtlelimit.
-        Without it every worker encrypts with its own random key, so one user's
-        rate-limit counter is split between workers and the limit is multiplied
-        by the worker count.
-        """
+        """Fail fast without PASSWORD_SALT/AETHER_KEY: unkeyed hashes, split limits."""
         if not cls.PASSWORD_SALT:
             raise RuntimeError(
                 "PASSWORD_SALT is not set. Password hashes would be unkeyed; "

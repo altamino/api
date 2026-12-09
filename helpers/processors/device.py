@@ -5,10 +5,7 @@ from .acm_transport_keys import DEVICE_KEYS
 
 
 class DeviceProcessor:
-    """
-    Processor that validates devices.
-    Made because there was a bunch of device ids.
-    """
+    """Validates device identifiers."""
 
     did_keys = {
         "01": b"\xe9\xaf-\x7fC\x1e\x87\xa4\xf8\xc7\xb6\xf4^\xfc\x04\xb7\xe5\xf0\xeaO",
@@ -21,10 +18,7 @@ class DeviceProcessor:
 
     @staticmethod
     def Validate(device_id: str):
-        """
-        True - device_id is valid
-        False - device_id is NOT valid
-        """
+        """Return True if device_id is valid."""
 
         if not isinstance(device_id, str):
             return False
@@ -34,7 +28,7 @@ class DeviceProcessor:
         if prefix not in did_keys.keys():
             return False
 
-        # A malformed identifier must be rejected, not raise a 500.
+        # a malformed identifier must be rejected, not raise a 500
         try:
             raw_identifier = bytes.fromhex(identifier)
         except ValueError:

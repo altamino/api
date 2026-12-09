@@ -1,15 +1,18 @@
 """Admin-only global push queue, using the existing AltAmino FCM transport."""
 
-import asyncio, logging, re
+import asyncio
+import logging
 from time import time
 from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID, uuid4
+
 from fastapi import APIRouter, Request
 from httpx import AsyncClient
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
-from helpers.database.mongo import Database
+
 from helpers.community_access import now_iso
+from helpers.database.mongo import Database
 from helpers.processors.push import ACCOUNT, PushProcessor
 from helpers.routers.cachable import CachableRoute
 from objects import Base, Errors
@@ -120,7 +123,7 @@ async def create(request: Request):
             return Errors.InvalidRequest(lang=request.state.lang)
         if ACCOUNT is None:
             return Errors.InvalidRequest(lang=request.state.lang)
-        # Global one-per-minute slot, atomically unique even across workers.
+        # global one-per-minute slot, atomically unique even across workers
         now = int(time())
         row = {
             "_id": ident,
@@ -177,7 +180,7 @@ async def detail(request: Request, taskId: str):
 
 
 async def eligible(db):
-    # Stream active accounts and batches of device tokens, without loading the entire userbase.
+    # stream active accounts and token batches without loading all users
     batch = []
     seen = set()
     async for user in db.get(table="Users").find(OPT, {"id": 1}).batch_size(200):
@@ -219,7 +222,7 @@ async def deliver(db, row):
         )
         return
     link = row["link"] or "ndc://home"
-    # Resolve first-party short links before sending; external URLs remain unchanged.
+    # resolve first-party short links; external URLs stay unchanged
     from routers.acm_permalink import resolve_target
 
     target = await resolve_target(db, link)

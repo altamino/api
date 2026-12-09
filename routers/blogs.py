@@ -4,7 +4,6 @@ from re import escape as regex_escape
 from re import match as re_match
 from time import time
 from time import time as timestamp
-from typing import Union
 from uuid import uuid4
 
 from fastapi import APIRouter, Request
@@ -14,6 +13,7 @@ from helpers import coin_ledger, stories
 from helpers.community_access import is_member
 from helpers.community_discovery import normalize_segment, resolve_segment
 from helpers.constraint_decorator import not_banned
+from helpers.content_guard import first_reason, guard_answer
 from helpers.database.models import Community, ModelFabric
 from helpers.database.mongo import Database
 from helpers.decorators.strikecheck import strike_check
@@ -28,8 +28,37 @@ from services.store import StoreService
 blog_methods = APIRouter()
 blog_methods.route_class = CachableRoute
 
-# A poll may not grow without bounds: every option is a document inside the post.
+# poll options are stored as documents; cap their count
 MAX_POLL_OPTIONS = 20
+
+
+def _post_text_reason(data: dict) -> str | None:
+    """Scan every user-authored text field, including poll/quiz."""
+    values = [data.get("title"), data.get("label"), data.get("content")]
+
+    for item in data.get("polloptList") or ():
+        if isinstance(item, dict):
+            values.append(item.get("title"))
+
+    extensions = data.get("extensions")
+    if isinstance(extensions, dict):
+        for item in extensions.get("props") or ():
+            if isinstance(item, dict):
+                values.extend((item.get("title"), item.get("value")))
+
+    for question in data.get("quizQuestionList") or ():
+        if not isinstance(question, dict):
+            continue
+        values.append(question.get("title"))
+        question_extensions = question.get("extensions")
+        if not isinstance(question_extensions, dict):
+            continue
+        values.append(question_extensions.get("quizAnswerExplanation"))
+        for option in question_extensions.get("quizQuestionOptList") or ():
+            if isinstance(option, dict):
+                values.append(option.get("title"))
+
+    return first_reason(*values)
 
 
 def _wrap_wiki_for_blog_feed(item):
@@ -56,17 +85,12 @@ def _wrap_wiki_for_blog_feed(item):
 
 @blog_methods.get("/x{ndcId}/s/feed/blog-recommended")
 async def get_recommended_blogs(request: Request, ndcId: int):
-    # mock for now
+    # stub
     return Base.Answer({"blogList": []})
 
 
 def _featured_window_expr(current_time: int, op: str = "$gt") -> dict:
-    """Expiry comparison that tolerates legacy non-numeric featured fields.
-
-    A stored `featuredUntil` (ms) is authoritative; otherwise fall back to
-    featuredTime + featuredDuration*1000, coercing with $convert so one bad
-    document cannot 500 the whole feed.
-    """
+    """Expiry check that tolerates legacy non-numeric featured fields."""
     legacy = {
         "$add": [
             {
@@ -120,8 +144,7 @@ async def reorder_featured_blogs(request: Request, ndcId: int, body: dict):
     table = db.get(f"x{ndcId}", "Blogs")
 
     for index, object_id in enumerate(object_id_list):
-        # Reordering changes display order only. Freeze the expiry for legacy
-        # documents first so the window is not silently extended.
+        # freeze expiry for legacy docs so reordering can't extend the window
         await table.update_one(
             {"id": object_id},
             [
@@ -167,7 +190,6 @@ async def reorder_featured_blogs(request: Request, ndcId: int, body: dict):
     return Base.Answer(spent_time=timestamp() - t1)
 
 
-# fearured
 @blog_methods.get("/x{ndcId}/s/feed/featured")
 async def get_featured_blogs(
     request: Request,
@@ -357,7 +379,7 @@ async def get_latest_blog_posts(
     pageToken: str | None = None,
     start: int = 0,
     size: int = 5,
-    q: Union[str, None] = None,
+    q: str | None = None,
 ):
     from helpers.blog_page import project_blog_page
 
@@ -400,7 +422,7 @@ async def get_latest_blog_posts(
 @blog_methods.get("/x{ndcId}/s/item")
 async def get_blogs(
     request: Request,
-    q: Union[str, None] = None,
+    q: str | None = None,
     uid: str | None = None,
     ndcId: int = 0,
     size: int = 25,
@@ -487,14 +509,9 @@ async def get_blogs(
 
 
 def _announcement_cover(info: dict) -> dict:
-    """Supply the cover required by the existing Android startup announcement UI.
-
-    Projection only: preserve stored posts and existing admin publishing clients.
-    Audience selection is handled by the announcement feed.
-    """
+    """Add the cover image required by the Android announcement UI."""
     info = dict(info)
-    # The native announcement copy action reads Feed.shareURLFullPath directly.
-    # It does not request link translation before copying.
+    # native copy reads Feed.shareURLFullPath, without link translation
     from uuid import UUID
 
     blog_id = info.get("blogId")
@@ -705,9 +722,6 @@ async def get_blog(
     return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
 
 
-# edit blog post
-
-
 @blog_methods.post("/g/s/blog/{blogId}")
 @blog_methods.post("/x{ndcId}/s/blog/{blogId}")
 @blog_methods.post("/x{ndcId}/s/item/{blogId}")
@@ -735,7 +749,7 @@ async def edit_blog(request: Request, blogId: str, ndcId: int = 0):
     else:
         allowed = blog["authorId"] == trigger_uid
         if not allowed and ndcId == 0 and blog.get("blogType") == 0:
-            # official announcements belong to the AltAmino Team account: any global staff member edits them
+            # official announcements belong to the Team account; global staff may edit
             editor = await db.get(table="Users").find_one(
                 {"id": trigger_uid}, {"role": 1, "status": 1}
             )
@@ -773,6 +787,10 @@ async def edit_blog(request: Request, blogId: str, ndcId: int = 0):
         preparedQueries["title"] = data["label"]
     if "content" in data:
         preparedQueries["content"] = data["content"]
+    reason = first_reason(data.get("title"), data.get("label"), data.get("content"))
+    if reason is not None:
+        db.close()
+        return guard_answer(reason, timestamp() - t1, request.state.lang)
     if "mediaList" in data:
         preparedQueries["mediaList"] = MediaList.List(data["mediaList"])
     if data.get("taggedBlogCategoryIdList") is not None:
@@ -792,7 +810,7 @@ async def edit_blog(request: Request, blogId: str, ndcId: int = 0):
         style = extensions.get("style", {})
         if style:
             current_style = current_extensions.get("style", {})
-            # Only our own media hosts are kept; foreign links are dropped.
+            # keep only our media hosts; drop foreign links
             for k in ("backgroundMediaList", "coverMediaList"):
                 if k in style:
                     current_style[k] = (
@@ -843,9 +861,6 @@ async def edit_blog(request: Request, blogId: str, ndcId: int = 0):
     return Base.Answer({key: blog_info}, spent_time=timestamp() - t1)
 
 
-# delete blog post
-
-
 @blog_methods.delete("/g/s/blog/{blogId}")
 @blog_methods.delete("/x{ndcId}/s/blog/{blogId}")
 @blog_methods.delete("/x{ndcId}/s/item/{blogId}")
@@ -871,7 +886,7 @@ async def delete_blog(request: Request, blogId: str, ndcId: int = 0):
         and blog["authorId"] == trigger_uid
         and not (user and UserRole.is_global_staff(user.get("role", 0)))
     ):
-        db.close()  # staff take catalog copies out through the catalog (batch-delete)
+        db.close()  # staff remove catalog copies via batch-delete
         return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
     if blog["authorId"] != trigger_uid and (
         not user or not UserRole.is_global_staff(user.get("role", 0))
@@ -885,7 +900,6 @@ async def delete_blog(request: Request, blogId: str, ndcId: int = 0):
     return Base.Answer({}, spent_time=timestamp() - t1)
 
 
-# add vote to blog
 @blog_methods.post("/g/s/announcement/{blogId}/g-vote")
 @blog_methods.post("/g/s/announcement/{blogId}/vote")
 @blog_methods.post("/g/s/blog/{blogId}/vote")
@@ -911,8 +925,7 @@ async def vote_blog(request: Request, blogId: str, ndcId: int = 0):
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
     db = await Database().init()
-    # Voting in a community requires active membership; left (status 5) and banned
-    # members are read-only.
+    # voting needs active membership; left/banned are read-only
     if ndcId and not await is_member(db, ndcId, trigger_uid):
         db.close()
         return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
@@ -925,7 +938,6 @@ async def vote_blog(request: Request, blogId: str, ndcId: int = 0):
         db.close()
         return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
 
-    # upvote
     if value in [1, 2, 3, 4]:
         await table.update_one(
             {"id": blogId},
@@ -934,7 +946,6 @@ async def vote_blog(request: Request, blogId: str, ndcId: int = 0):
                 "$pull": {"downvote": trigger_uid},
             },
         )
-    # downvote
     elif value == -1:
         await table.update_one(
             {"id": blogId},
@@ -946,9 +957,6 @@ async def vote_blog(request: Request, blogId: str, ndcId: int = 0):
 
     db.close()
     return Base.Answer(spent_time=timestamp() - t1)
-
-
-# remove vote from blog
 
 
 @blog_methods.delete("/g/s/blog/{blogId}/g-vote")
@@ -977,7 +985,6 @@ async def remove_vote_from_blog(request: Request, blogId: str, ndcId: int = 0):
     return Base.Answer(spent_time=timestamp() - t1)
 
 
-# see who voted for blog
 @blog_methods.get("/g/s/announcement/{blogId}/g-vote")
 @blog_methods.get("/g/s/blog/{blogId}/g-vote")
 @blog_methods.get("/g/s/blog/{blogId}/vote")
@@ -1016,9 +1023,6 @@ async def get_blog_voters(
     return Base.Answer({"userProfileList": voters_list}, spent_time=timestamp() - t1)
 
 
-# post blog
-
-
 @blog_methods.post("/g/s/blog")
 @blog_methods.post("/x{ndcId}/s/blog")
 @blog_methods.post("/x{ndcId}/s/item")
@@ -1052,6 +1056,10 @@ async def post_blog(request: Request, ndcId: int = 0):
     if content is None and blog_type != BlogType.Image:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
+    reason = _post_text_reason(data)
+    if reason is not None:
+        return guard_answer(reason, timestamp() - t1, request.state.lang)
+
     db = await Database().init()
 
     if ndcId > 0:
@@ -1078,7 +1086,7 @@ async def post_blog(request: Request, ndcId: int = 0):
 
         if await club_enabled(db, ndcId, trigger_uid):
             useful_extensions["fansOnly"] = True
-    # Only our own media hosts are kept; foreign links are dropped.
+    # keep only our media hosts; drop foreign links
     style_out = {}
     if isinstance(style.get("backgroundColor"), str):
         style_out["backgroundColor"] = style["backgroundColor"]
@@ -1114,7 +1122,7 @@ async def post_blog(request: Request, ndcId: int = 0):
         team = await db.get(table="Users").find_one(
             {"aminoId": TEAM_AMINO_ID, "status": {"$in": [0, None]}}, {"id": 1}
         )
-        if team:  # official announcements always come from the AltAmino Team account
+        if team:  # announcements come from the Team account
             blog_data["authorId"] = team["id"]
             blog_data["postedBy"] = trigger_uid
     if "durationInDays" in data:
@@ -1241,7 +1249,7 @@ async def tip_blog(request: Request, blogId: str, ndcId: int = 0):
         db.close()
         return Errors.NotEnoughCoins(timestamp() - t1, lang=request.state.lang)
 
-    # Tipping a community post requires active membership (left/banned are read-only).
+    # tipping needs active membership; left/banned are read-only
     if ndcId and not await is_member(db, ndcId, trigger_uid):
         db.close()
         return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
@@ -1258,7 +1266,7 @@ async def tip_blog(request: Request, blogId: str, ndcId: int = 0):
         db.close()
         return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
-    # Idempotency: a retried request with the same transactionId must not tip twice.
+    # idempotent: a retried transactionId must not tip twice
     _ctx = data.get("tippingContext")
     _raw_tx = _ctx.get("transactionId") if isinstance(_ctx, dict) else None
     transaction_id = (
@@ -1287,7 +1295,7 @@ async def tip_blog(request: Request, blogId: str, ndcId: int = 0):
             spent_time=timestamp() - t1,
         )
 
-    # Deduct from sender (only if the balance still covers it) and credit author
+    # debit sender only if covered, then credit author
     if author_uid:
         if not await coin_ledger.debit(db, trigger_uid, coins):
             db.close()
@@ -1317,8 +1325,7 @@ async def tip_blog(request: Request, blogId: str, ndcId: int = 0):
         db.close()
         return Errors.DataNotExist(spent_time=timestamp() - t1, lang=request.state.lang)
 
-    # Update blog tipInfo leaderboard. Atomic counters: concurrent tips must not
-    # overwrite each other. The document shape is unchanged.
+    # atomic tip counters so concurrent tips don't overwrite each other
     inc = await blogs_table.update_one(
         {"id": blogId, "tipInfo.tippersList.uid": trigger_uid},
         {
@@ -1508,7 +1515,7 @@ async def get_blog_tiped_users_summary(
     )
 
 
-# idk todo (for pool blogs)
+# TODO (poll blogs)
 @blog_methods.get("/g/s/blog/{blogId}/poll/options-active-voterssummary")
 @blog_methods.get("/x{ndcId}/s/blog/{blogId}/poll/options-active-voterssummary")
 async def get_blog_poll_voters(
@@ -1743,9 +1750,6 @@ async def get_quiz_result_ranking(
     )
 
 
-# feeds
-
-
 @blog_methods.get("/x{ndcId}/s/feed/blog-disabled")
 async def get_disabled_blogs(
     request: Request,
@@ -1754,7 +1758,7 @@ async def get_disabled_blogs(
     start: int = 0,
     size: int = 25,
 ):
-    """Posts hidden by moderators (status 9): staff-only list of the Advanced menu."""
+    """Posts hidden by moderators (status 9) for the staff Advanced menu."""
     t1 = timestamp()
     if not request.state.session["validsession"]:
         return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
@@ -1875,9 +1879,6 @@ async def get_quiz_trending(
     )
 
 
-# poll
-
-
 @blog_methods.post("/g/s/blog/{blogId}/poll/option/{optionId}/g-vote")
 @blog_methods.post("/x{ndcId}/s/blog/{blogId}/poll/option/{optionId}/g-vote")
 @blog_methods.post("/g/s/blog/{blogId}/poll/option/{optionId}/vote")
@@ -1923,9 +1924,7 @@ async def vote_poll_option(
         db.close()
         return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
 
-    # One choice per account. Each change is a single atomic operator, so two
-    # people voting at the same time no longer overwrite each other's vote
-    # (the old code rewrote the whole pollOptions array from a stale read).
+    # one choice per account; atomic operators keep concurrent votes safe
     if value > 0:
         await table.update_one(
             {"id": blogId},
@@ -1969,7 +1968,7 @@ async def add_poll_option(request: Request, blogId: str, ndcId: int = 0):
         db.close()
         return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
 
-    # Only the author of a poll may add options to it.
+    # only the poll author may add options
     if blog.get("blogType") != BlogType.Vote or blog.get("authorId") != trigger_uid:
         db.close()
         return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
@@ -1988,12 +1987,11 @@ async def add_poll_option(request: Request, blogId: str, ndcId: int = 0):
         "status": 0,
         "title": title,
         "mediaList": MediaList.List(data.get("mediaList", [])),
-        # Adding an option is not a vote: the author may vote for it separately.
+        # adding an option doesn't vote; author votes separately
         "voted": [],
     }
 
-    # The option count is part of the filter, so parallel requests cannot
-    # push the post past the limit.
+    # count in the filter prevents parallel requests exceeding the limit
     result = await table.update_one(
         {
             "id": blogId,
@@ -2052,8 +2050,7 @@ async def get_poll_options_joined(
     )
 
 
-# ================================================================== following feed, quiz chaining and pending poll
-# options (merged from gap_misc / gap_ios)
+# following feed, quiz chaining, pending poll options
 
 
 @blog_methods.get("/x{ndcId}/s/feed/blog-following")
@@ -2129,7 +2126,7 @@ async def feed_blog(
 @blog_methods.get("/x{ndcId}/s/blog/{blogId}/quiz/next")
 @blog_methods.get("/g/s/blog/{blogId}/quiz/next")
 async def quiz_next(request: Request, blogId: str, ndcId: int = 0):
-    """'Next quiz' after a result: another live quiz of the same community, newest first, a bit shuffled."""
+    """Another live quiz from this community, newest first, lightly shuffled."""
     from random import choice
 
     t1 = timestamp()
@@ -2174,6 +2171,6 @@ async def quiz_next(request: Request, blogId: str, ndcId: int = 0):
 @blog_methods.get("/x{ndcId}/s/blog/{blogId}/poll/options-pending")
 @blog_methods.get("/g/s/blog/{blogId}/poll/options-pending")
 async def poll_options_pending(request: Request, blogId: str, ndcId: int = 0):
-    """Member-suggested poll options awaiting the author: AltAmino adds options directly, so none wait."""
+    """Member-suggested poll options awaiting author; none are queued here."""
     t1 = timestamp()
     return Base.Answer({"polloptList": [], "paging": {}}, spent_time=timestamp() - t1)

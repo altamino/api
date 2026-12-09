@@ -30,7 +30,6 @@ from helpers.checkins import (
     compute_streak,
     date_str,
     earned_rep,
-    get_tz,
     has_check_in_today,
     iso_to_unix,
     server_today,
@@ -38,6 +37,7 @@ from helpers.checkins import (
 from helpers.community_access import profile
 from helpers.config import Config
 from helpers.constraint_decorator import not_banned, not_blocked
+from helpers.content_guard import first_reason, guard_answer
 from helpers.database.mongo import Database
 from helpers.database.redis import get as get_redis
 from helpers.decorators.turtlelimit import TurtleTime, turtlelimiter
@@ -55,8 +55,7 @@ profile_methods.route_class = CachableRoute
 
 
 def _sanitize_nickname(value: str) -> str:
-    """Drop control/invisible formatting characters (zero-width joiner/non-joiner
-    stay, they are part of emoji and many scripts)."""
+    """Drop invisible control/format chars, keeping ZWJ/ZWNJ used by emoji."""
     out = []
     for ch in value:
         category = unicodedata.category(ch)
@@ -86,8 +85,7 @@ async def change_aminoId(request: Request):
     if not isinstance(aminoId, str):
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     aminoId = aminoId.strip()
-    # The same alphabet/length the registration generator produces; a value that
-    # becomes /u/<aminoId> must not carry separators or invisible characters.
+    # registration-style alphabet; /u/<aminoId> must be separator-free
     if not re.fullmatch(r"[A-Za-z0-9_]{3,20}", aminoId):
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
 
@@ -108,9 +106,7 @@ async def change_aminoId(request: Request):
             return Errors.AminoIdWasTaken()
 
         await table.update_one({"id": uid}, {"$set": {"aminoId": aminoId}})
-        # /u/<aminoId> resolves through the Links row first, so a rename has to
-        # move the code too; otherwise the old code keeps pointing here and the
-        # next owner of the name is shadowed.
+        # keep Links code in sync so /u/<aminoId> doesn't point to old owner
         await db.get(table="Links").update_many(
             {"objectId": uid, "objectType": 0, "ndcId": 0},
             {"$set": {"code": aminoId}},
@@ -318,7 +314,6 @@ async def check_in_stats(
     request: Request,
     ndcId: int,
     userId: str,
-    timezone: int = 0,
 ):
     t1 = timestamp()
     if not request.state.session["validsession"]:
@@ -352,7 +347,6 @@ async def check_in_history(
     startTime: int,
     ndcId: int,
     stopTime: int | None = None,
-    timezone: int = 0,
 ):
     t1 = timestamp()
     if not request.state.session["validsession"]:
@@ -369,7 +363,7 @@ async def check_in_history(
 
     if not stopTime:
         stopTime = int(timestamp())
-    # Bound the window so a client cannot ask for an enormous range.
+    # cap the window so clients can't request huge ranges
     startTime = max(startTime, stopTime - MAX_HISTORY_DAYS * 86400)
     start_dt = datetime.fromtimestamp(startTime, UTC)
     stop_dt = datetime.fromtimestamp(stopTime, UTC)
@@ -473,8 +467,7 @@ async def get_user_achievements(request: Request, userId: str, ndcId: int):
     blogs_count = await blogs_table.count_documents({"authorId": userId, "status": 0})
     db.close()
 
-    # The counters are reset lazily when a new chunk arrives; an inactive member
-    # would otherwise keep showing yesterday's / last week's totals.
+    # reset counters lazily; else inactive members show stale totals
     now = datetime.now(UTC)
     today = now.strftime("%Y-%m-%d")
     week = (now - timedelta(days=now.weekday())).strftime("%Y-%m-%d")
@@ -506,20 +499,23 @@ async def get_user_achievements(request: Request, userId: str, ndcId: int):
 @profile_methods.post("/x{ndcId}/s/check-in")
 @not_banned()
 async def claim_daily_reward(request: Request, ndcId: int = 0):
-    # Thin HTTP wrapper: route + ban check. Bulk check-in calls the core
-    # directly below (it already verified the account once for the whole batch).
+    # thin HTTP wrapper; bulk check-in calls the core after one auth check
     return await _claim_daily_reward(request, ndcId)
 
 
 async def _claim_daily_reward(
-    request: Request, ndcId: int = 0, *, skip_member_check: bool = False
+    request: Request,
+    ndcId: int = 0,
+    *,
+    skip_member_check: bool = False,
+    claim_coins: bool = True,
+    include_wallet: bool = True,
 ):
     t1 = timestamp()
     if not request.state.session["validsession"]:
         return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
     trigger_uid = request.state.session["uid"]
 
-    tz = await get_tz(request)  # only used for the history object
     now_local = server_today()
     today_str = date_str(now_local)
 
@@ -528,31 +524,28 @@ async def _claim_daily_reward(
         table = db.get(f"x{ndcId}", table="Users")
         global_table = db.get(table="Users")
 
-        row = await table.find_one({"id": trigger_uid})
-        if row is None:
-            return Errors.AccountNotExist(timestamp() - t1, lang=request.state.lang)
+        # Bulk check-in already verified account + membership once for the batch.
+        if not skip_member_check:
+            row = await table.find_one({"id": trigger_uid}, {"_id": 1})
+            if row is None:
+                return Errors.AccountNotExist(timestamp() - t1, lang=request.state.lang)
+            if ndcId:
+                from helpers.community_access import is_member
 
-        if ndcId and not skip_member_check:
-            from helpers.community_access import is_member
+                if not await is_member(db, ndcId, trigger_uid):
+                    return Errors.Forbidden(timestamp() - t1, lang=request.state.lang)
 
-            if not await is_member(db, ndcId, trigger_uid):
-                return Errors.Forbidden(timestamp() - t1, lang=request.state.lang)
-
-        if (row.get("checkInHistory", {}) or {}).get(today_str):
-            return Errors.AlreadyClaimed(timestamp() - t1, lang=request.state.lang)
-
-        coins = round(
-            random.choices(CHECKIN_COIN_REWARDS, CHECKIN_COIN_WEIGHTS, k=1)[0], 2
-        )
-
-        result = await table.update_one(
+        updated_row = await table.find_one_and_update(
             {"id": trigger_uid, f"checkInHistory.{today_str}": {"$ne": 1}},
             {"$set": {f"checkInHistory.{today_str}": 1}},
+            return_document=ReturnDocument.AFTER,
         )
-        if result.modified_count == 0:
+        if updated_row is None:
+            exists = await table.find_one({"id": trigger_uid}, {"_id": 1})
+            if exists is None:
+                return Errors.AccountNotExist(timestamp() - t1, lang=request.state.lang)
             return Errors.AlreadyClaimed(timestamp() - t1, lang=request.state.lang)
 
-        updated_row = await table.find_one({"id": trigger_uid})
         history = updated_row.get("checkInHistory", {}) or {}
         streak = compute_streak(history, now_local)
         rep = earned_rep(streak)
@@ -568,23 +561,37 @@ async def _claim_daily_reward(
             },
         )
 
-        # Coins are granted once per real (server) day per account, regardless of
-        # how many communities the account checks into.
-        coin_res = await global_table.update_one(
-            {"id": trigger_uid, "lastDailyClaimDate": {"$ne": today_str}},
-            {"$set": {"lastDailyClaimDate": today_str}, "$inc": {"coins": coins}},
-        )
-        coins_granted = coins if coin_res.modified_count == 1 else 0.0
-        if coins_granted:
-            await coin_ledger.record(
-                db, trigger_uid, coins_granted, "daily_reward", ndcId
+        # Check-in coins: at most one payout per account per UTC day, no matter
+        # which community performed the first successful check-in.
+        coins_granted = 0.0
+        if claim_coins:
+            coins = round(
+                random.choices(CHECKIN_COIN_REWARDS, CHECKIN_COIN_WEIGHTS, k=1)[0], 2
             )
+            coin_res = await global_table.update_one(
+                {"id": trigger_uid, "lastDailyClaimDate": {"$ne": today_str}},
+                {"$set": {"lastDailyClaimDate": today_str}, "$inc": {"coins": coins}},
+            )
+            if coin_res.modified_count == 1:
+                coins_granted = coins
+                await coin_ledger.record(
+                    db, trigger_uid, coins_granted, "daily_reward", ndcId
+                )
 
-        global_row = await global_table.find_one({"id": trigger_uid})
+        global_row = (
+            await global_table.find_one({"id": trigger_uid}) if include_wallet else None
+        )
     finally:
         db.close()
 
-    updated_coins = round(float((global_row or {}).get("coins", 0.0)), 2)
+    updated_coins = (
+        round(float((global_row or {}).get("coins", 0.0)), 2) if include_wallet else 0.0
+    )
+    can_play_lottery = (
+        (global_row or {}).get("lastLotteryDate") != today_str
+        if include_wallet
+        else None
+    )
 
     return Base.Answer(
         {
@@ -592,10 +599,10 @@ async def _claim_daily_reward(
             "totalCoins": int(updated_coins),
             "totalCoinsFloat": updated_coins,
             "consecutiveCheckInDays": streak,
-            "canPlayLottery": (global_row or {}).get("lastLotteryDate") != today_str,
+            "canPlayLottery": can_play_lottery,
             "earnedReputationPoint": rep,
             "additionalReputationPoint": 0,
-            "checkInHistory": build_checkin_history_obj(updated_row, tz),
+            "checkInHistory": build_checkin_history_obj(updated_row),
             "userProfile": User.GetUserInfo(
                 updated_row, ndcId=ndcId, triggerUserId=request.state.session.get("uid")
             ),
@@ -684,7 +691,6 @@ async def check_in_repair(request: Request, ndcId: int = 0):
     except Exception:
         body = {}
     repair_method = int(body.get("repairMethod", REPAIR_METHOD_COIN))
-    tz = await get_tz(request)  # only used for the history object
     now_local = server_today()
 
     db = await Database().init()
@@ -783,7 +789,7 @@ async def check_in_repair(request: Request, ndcId: int = 0):
         db.close()
 
     return Base.Answer(
-        {"checkInHistory": build_checkin_history_obj(updated_row, tz)},
+        {"checkInHistory": build_checkin_history_obj(updated_row)},
         spent_time=timestamp() - t1,
     )
 
@@ -887,8 +893,7 @@ async def follow_user(uid: str, request: Request, ndcId: int = 0):
         target = await table.find_one({"id": uid, "status": valid})
         if not target:
             return Errors.AccountNotExist(timestamp() - t1, lang=request.state.lang)
-        # Outgoing edge is authoritative. Atomic addToSet prevents duplicate edges
-        # and lets only the first concurrent/retried request create an alert.
+        # outgoing edge is authoritative; addToSet blocks duplicates
         before = await table.find_one_and_update(
             {"id": actor, "status": valid},
             {"$addToSet": {"following": uid}},
@@ -907,7 +912,7 @@ async def follow_user(uid: str, request: Request, ndcId: int = 0):
             inviter = await project_profile(
                 db, ndcId, uid, User.GetUserInfo(fresh, triggerUserId=uid, ndcId=ndcId)
             )
-            # Persist the existing native follower push before completing the request.
+            # persist native follower push before completing
             await send_admin_ws(
                 {"ndcId": ndcId, "user": inviter},
                 [uid],
@@ -1040,23 +1045,18 @@ async def set_user_profile_push(request: Request, ndcId: int = 0):
 
 
 async def _get_online_uids(ndcId: int) -> list[str]:
-    redis = get_redis()
-    pattern = f"x{ndcId}:online:*"
-    uids = []
-    async for key in redis.scan_iter(pattern, count=2048):
-        # key format is x{ndcId}:online:{uid}
-        uids.append(key.split(":")[-1])
-    return uids
+    from helpers.presence_index import community_online
+
+    return sorted(await community_online(ndcId))
 
 
 async def _is_online(ndcId: int, uid: str) -> bool:
-    """Global scope (ndcId=0) means online in any community, not just x0."""
-    redis = get_redis()
+    """ndcId=0 means online in any community, not just x0."""
     if ndcId:
-        return bool(await redis.exists(f"x{ndcId}:online:{uid}"))
-    async for _ in redis.scan_iter(match=f"x*:online:{uid}", count=1024):
-        return True
-    return False
+        return bool(await get_redis().exists(f"x{ndcId}:online:{uid}"))
+    from helpers.presence import online_anywhere
+
+    return uid in await online_anywhere()
 
 
 @profile_methods.get("/g/s/user-profile/{uid}")
@@ -1102,7 +1102,7 @@ async def get_user_info(uid: str, request: Request, ndcId: int = 0):
 
             if ndcId == 0:
                 row2 = global_row | row2
-                # Global role comes from the account, not the stale x0 profile.
+                # global role comes from the account, not the stale x0 profile
                 row2["role"] = global_row.get("role", 0)
         if await _is_online(ndcId, uid):
             row2["onlineStatus"] = row2.get("onlineStatus", OnlineStatus.ONLINE)
@@ -1142,13 +1142,13 @@ async def get_user_info(uid: str, request: Request, ndcId: int = 0):
         db.close()
 
 
-# ---------------------------------------------------------------- linked communities (global profile)
+# linked communities (global profile)
 
 
 @profile_methods.get("/g/s/user-profile/{uid}/linked-community")
 @not_blocked("uid")
 async def linked_community_list(uid: str, request: Request):
-    """{linkedCommunityList, unlinkedCommunityList}; the second one only for your own profile."""
+    """Returns linked/unlinked lists; unlinked only for your own profile."""
     t1 = timestamp()
     if not request.state.session["validsession"]:
         return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
@@ -1186,7 +1186,7 @@ async def linked_community_reorder(uid: str, request: Request):
 @profile_methods.post("/g/s/user-profile/{uid}/linked-community/{ndc}")
 @profile_methods.delete("/g/s/user-profile/{uid}/linked-community/{ndc}")
 async def linked_community_change(uid: str, ndc: int, request: Request):
-    """POST links one of your joined communities to your global profile; DELETE unlinks it."""
+    """POST links a joined community to your global profile; DELETE unlinks."""
     t1 = timestamp()
     if not request.state.session["validsession"]:
         return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
@@ -1238,9 +1238,15 @@ async def edit_user_info(
         nickname = _sanitize_nickname(data["nickname"]).strip()
         if not nickname:
             return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
+        reason = first_reason(nickname)
+        if reason is not None:
+            return guard_answer(reason, timestamp() - t1, request.state.lang)
         preparedQueries.update({"nickname": nickname[:64]})
 
     if isinstance(data.get("content"), str):
+        reason = first_reason(data["content"])
+        if reason is not None:
+            return guard_answer(reason, timestamp() - t1, request.state.lang)
         preparedQueries.update({"description": data["content"][:1000]})
 
     if isinstance(data.get("icon"), str):
@@ -1261,8 +1267,7 @@ async def edit_user_info(
     if extensions:
         if isinstance(extensions.get("defaultBubbleId"), str):
             requested_bubble = extensions["defaultBubbleId"]
-        # An explicit content-language change is a global account preference, no
-        # matter which route the client uses to save it.
+        # content-language change is global, whichever route saves it
         if "contentLanguage" in extensions:
             from helpers.community_discovery import normalize_segment
 
@@ -1271,8 +1276,7 @@ async def edit_user_info(
                 lang = {"lang": selected}
         style = extensions.get("style")
         if isinstance(style, dict):
-            # background!
-            # Partial style updates must not erase the other saved background field.
+            # partial style updates must not erase the other background field
             if "backgroundColor" in style:
                 background = style["backgroundColor"]
                 if background is None or (
@@ -1297,8 +1301,7 @@ async def edit_user_info(
 
     db = await Database().init()
 
-    # A worn chat bubble must be owned (or be the default one); otherwise it is
-    # silently ignored, so a paid bubble cannot be worn for free.
+    # worn bubble must be owned or default; paid bubbles can't be free
     if requested_bubble:
         from objects.types.store import StoreItemType
         from routers.store import DEFAULT_BUBBLE_ID
@@ -1320,9 +1323,7 @@ async def edit_user_info(
     has_custom_titles = "customTitles" in extensions
     customTitles = None
     if has_custom_titles:
-        # Validate the global profile too: otherwise any account could write
-        # arbitrary titles that are then copied into every community on join.
-        # members only reorder/recolor the titles leaders gave them; checked before anything is written
+        # titles copied into every community must be leader-granted
         from helpers.cosmetics import own_titles
 
         try:
@@ -1331,8 +1332,7 @@ async def edit_user_info(
             if ndcId:
                 db.close()
                 return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
-            # Global profile: never allow self-assigned titles, but do not fail the
-            # whole edit for a client that echoes a stale list.
+            # global: reject self-assigned titles without failing the whole edit
             has_custom_titles = False
         except (ValueError, TypeError):
             if ndcId:
@@ -1511,7 +1511,7 @@ async def online_status(
     if has_mood and stickerId is not None:
         mood = await moods.resolve(
             db, uid, stickerId
-        )  # system emoji, or a sticker from a pack this member may use
+        )  # system emoji or sticker from a pack this member may use
         if mood is None:
             db.close()
             return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
@@ -1716,8 +1716,7 @@ async def unblock_user(request: Request, userId: str, ndcId: int = 0):
     return Base.Answer(result, spent_time=timestamp() - t1)
 
 
-# ================================================================== profile visitors (merged from the former
-# gap_visitors router)
+# profile visitors
 
 GONE = [5, 9, 10, 11]
 MEDIA_HOSTS = ("media.altamino.top", "static.altamino.top")
@@ -1743,7 +1742,7 @@ async def visitors(
     if not me:
         return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
     if me != uid:
-        # only the owner sees who visited; anyone else gets an empty list instead of an error
+        # only the owner sees visitors; others get an empty list
         return Base.Answer(
             {
                 "visitors": [],
@@ -1807,7 +1806,7 @@ async def visitors_checked(request: Request, ndcId: int = 0):
 async def recent_visitors(
     request: Request, ndcId: int = 0, stoptime: str | None = None
 ):
-    """'New visitors' screen: one row per community with unseen visitors, newest visitor shown."""
+    """'New visitors' screen: one row per community, newest visitor shown."""
     t1 = timestamp()
     me = _uid(request)
     if not me:
@@ -1850,8 +1849,7 @@ async def recent_visitors(
         db.close()
 
 
-# ================================================================== marriage, profile music/banner and global
-# highlights (merged from the former gap_social router)
+# marriage, profile music/banner, global highlights
 
 MAX_OUTGOING = 5
 MAX_AUDIO = 15 * 1024 * 1024
@@ -1866,8 +1864,7 @@ def _lang(request):
 
 
 def _ans(payload, t1):
-    """The app's AltApi keeps only a few known fields of an answer; "note" is one of them (a map), so the whole
-    payload also goes there and the app reads json.note."""
+    """Wrap the payload in "note" too; the app reads json.note."""
     return Base.Answer({**payload, "note": payload}, spent_time=timestamp() - t1)
 
 
@@ -1959,7 +1956,7 @@ async def proposals(request: Request):
 
 @profile_methods.post("/g/s/marriage/proposal")
 async def propose(request: Request):
-    """{"uid": target, "message": optional, up to 140 chars}"""
+    """{"uid": target, "message"?: str, max 140 chars}"""
     t1 = timestamp()
     uid = _uid(request)
     if not uid:
@@ -2017,7 +2014,7 @@ async def propose(request: Request):
 
 @profile_methods.post("/g/s/marriage/proposal/{proposalId}/{action}")
 async def answer_proposal(request: Request, proposalId: str, action: str):
-    """accept / decline (by the person asked), cancel (by who asked)."""
+    """accept/decline by target; cancel by proposer."""
     t1 = timestamp()
     uid = _uid(request)
     if not uid:
@@ -2054,7 +2051,7 @@ async def answer_proposal(request: Request, proposalId: str, action: str):
             "status": "active",
         }
         await db.get(table="Marriages").insert_one(dict(marriage))
-        # everyone's other pending proposals end here
+        # end other pending proposals for these users
         await table.update_many(
             {
                 "status": "pending",
@@ -2100,7 +2097,7 @@ async def _plus_ok(db, uid, feature):
 
 
 def _banner_table(db, ndcId: int):
-    """Each community keeps its own banner and music (like the rest of the community profile); 0 = global profile."""
+    """Per-community banner/music; 0 = global profile."""
     return db.get(f"x{ndcId}", "Users") if ndcId else db.get(table="Users")
 
 
@@ -2140,9 +2137,7 @@ async def get_banner(request: Request, userId: str, ndcId: int = 0):
     visible = bool(row) and row.get("status", 0) not in GONE
     banner = row.get("profileBanner") if visible else None
     color = row.get("profileCardColor") if visible else None
-    if (
-        banner or color
-    ):  # Amino+ switches: a locked feature isn't shown for members without A+
+    if banner or color:  # Amino+ switches: hide locked features from non-A+ members
         owner = (
             await db.get(table="Users").find_one(
                 {"id": userId}, plus_switch.PLUS_FIELDS
@@ -2165,7 +2160,7 @@ async def get_banner(request: Request, userId: str, ndcId: int = 0):
     return _ans({"banner": banner, "cardColor": color, "animated": animated}, t1)
 
 
-# ready-made card colors: free for everyone (free color / gradient = plus_switch "card_color")
+# card presets free for all; gradients need plus_switch "card_color"
 CARD_PRESETS = [
     "#1E1E24",
     "#2C2F48",
@@ -2214,7 +2209,7 @@ async def card_color_options(request: Request, ndcId: int = 0):
 @profile_methods.post("/g/s/user-profile/me/card-color")
 @profile_methods.post("/x{ndcId}/s/user-profile/me/card-color")
 async def set_card_color(request: Request, ndcId: int = 0):
-    """{"color": "#RRGGBB"} or a gradient "#RRGGBB,#RRGGBB" paints the mini-profile card; {"color": null} = default."""
+    """{"color": "#RRGGBB[,#RRGGBB]"} or null to reset."""
     t1 = timestamp()
     uid = _uid(request)
     if not uid:
@@ -2246,7 +2241,7 @@ async def set_card_color(request: Request, ndcId: int = 0):
 @profile_methods.post("/g/s/user-profile/me/banner")
 @profile_methods.post("/x{ndcId}/s/user-profile/me/banner")
 async def set_banner(request: Request, ndcId: int = 0):
-    """{"url": an image uploaded through /g/s/media/upload} sets the banner shown behind the avatar."""
+    """{"url": uploaded image} sets banner behind avatar."""
     t1 = timestamp()
     uid = _uid(request)
     if not uid:
@@ -2289,7 +2284,7 @@ _YT_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
 
 def _music_kind(u):
-    """('upload'|'youtube'|'spotify', ref) for supported links, else (None, None)."""
+    """Return (kind, ref) for supported links, else (None, None)."""
     host = (u.hostname or "").lower()
     if host in MEDIA_HOSTS and u.scheme == "https":
         return "upload", None
@@ -2311,7 +2306,7 @@ def _music_kind(u):
 
 
 async def _music_meta(kind, ref, url):
-    """Title / artist / cover from the provider's public oEmbed (no API key)."""
+    """Title/artist/cover from provider oEmbed (no API key)."""
     import httpx
 
     endpoint = (
@@ -2354,7 +2349,7 @@ def _audius_card(t):
 
 @profile_methods.get("/g/s/music/search")
 async def music_search(request: Request, q: str = ""):
-    """Audius search (open catalogue, plays directly): streamable tracks only."""
+    """Audius search: streamable tracks only."""
     import httpx
 
     t1 = timestamp()
@@ -2394,7 +2389,7 @@ async def _audius_track(track_id):
 @profile_methods.post("/g/s/user-profile/me/music")
 @profile_methods.post("/x{ndcId}/s/user-profile/me/music")
 async def set_music(request: Request, ndcId: int = 0):
-    """{"url": uploaded audio or https link, "title": str, "artist": str?}; {"url": null} removes it."""
+    """{"url": audio/link, "title": str, "artist"?: str}; null removes."""
     t1 = timestamp()
     uid = _uid(request)
     if not uid:
@@ -2462,7 +2457,7 @@ CLIP_MIN_MS, CLIP_MAX_MS = 5000, 180000
 @profile_methods.post("/g/s/user-profile/me/music/clip")
 @profile_methods.post("/x{ndcId}/s/user-profile/me/music/clip")
 async def set_music_clip(request: Request, ndcId: int = 0):
-    """{"startMs": int, "endMs": int} plays only that part on loop; {"startMs": null} = whole song."""
+    """{"startMs","endMs"} loop a clip; {"startMs": null} = full song."""
     t1 = timestamp()
     uid = _uid(request)
     if not uid:
@@ -2573,7 +2568,7 @@ async def _card(db, kind, ndc, oid, community=None):
 
 
 async def _auto_items(db):
-    """Popular content of the week from the biggest public communities; cached 10 min."""
+    """Weekly popular content from big public communities; cached 10 min."""
     if timestamp() - _AUTO["at"] < 600:
         return _AUTO["items"]
     items = []
@@ -2640,7 +2635,7 @@ async def _auto_items(db):
 
 @profile_methods.get("/g/s/highlights")
 async def highlights(request: Request, start: int = 0, size: int = 20):
-    """Team picks first (with their note), then popular content. Items: type blog|chat|community."""
+    """Team picks first (with note), then popular; type blog|chat|community."""
     t1 = timestamp()
     size = size if 0 < size <= 50 else 20
     db = await Database().init()
@@ -2682,7 +2677,7 @@ async def _highlights_staff(request, db):
 
 @profile_methods.post("/g/s/altteam/highlights")
 async def add_highlight(request: Request):
-    """{"ndcId": int, "objectType": blog|chat|community, "objectId": str, "note": str?}"""
+    """{"ndcId", "objectType": blog|chat|community, "objectId", "note"?}"""
     t1 = timestamp()
     db = await Database().init()
     actor = await _highlights_staff(request, db)
@@ -2742,7 +2737,7 @@ async def remove_highlight(request: Request, highlightId: str):
 
 @profile_methods.post("/g/s/altteam/highlights/reorder")
 async def reorder_highlights(request: Request):
-    """{"ids": [highlightId, ...]} in the new order."""
+    """{"ids": [highlightId,...]} in new order."""
     t1 = timestamp()
     db = await Database().init()
     if not await _highlights_staff(request, db):
@@ -2769,7 +2764,7 @@ MUSIC_REPORT_REASONS = ("spam", "inappropriate", "copyright", "hate", "other")
 @profile_methods.post("/g/s/user-profile/{userId}/music/report")
 @profile_methods.post("/x{ndcId}/s/user-profile/{userId}/music/report")
 async def report_music(request: Request, userId: str, ndcId: int = 0):
-    """{"reason": spam|inappropriate|copyright|hate|other, "note": str?}. One open report per person and song."""
+    """{"reason": str, "note"?: str}; one open report per user/song."""
     t1 = timestamp()
     uid = _uid(request)
     if not uid:
@@ -2816,7 +2811,7 @@ async def report_music(request: Request, userId: str, ndcId: int = 0):
 
 @profile_methods.get("/g/s/music/youtube/{videoId}")
 async def music_youtube(request: Request, videoId: str):
-    """Profile music from YouTube: same download cache as chats (the PC worker fills it), answered in json.note."""
+    """YouTube profile music via shared download cache, returned in json.note."""
     from helpers import youtube_cache as yt
 
     t1 = timestamp()
@@ -2828,8 +2823,7 @@ async def music_youtube(request: Request, videoId: str):
     return _ans({"youtube": await yt.request_video(db, videoId)}, t1)
 
 
-# ================================================================== onboarding persona (iOS and Android) and
-# new-user coupons (merged from the former gap_ios router)
+# onboarding persona and new-user coupons
 
 UUID_RE = re.compile(r"[0-9a-fA-F-]{36}")
 
@@ -2863,7 +2857,7 @@ async def get_birthday(request: Request):
 
 @profile_methods.post("/g/s/persona/profile/birthday")
 async def set_birthday(request: Request):
-    """The iOS app asks once for the birth date (ndc_needsBirthDateUpdate); keep it, private to the account."""
+    """iOS asks once (ndc_needsBirthDateUpdate); private to the account."""
     t1 = timestamp()
     uid = _uid(request)
     if not uid:
@@ -2943,7 +2937,7 @@ async def pick_topics(request: Request):
 
 @profile_methods.post("/g/s/persona/onboarding-following")
 async def onboarding_following(request: Request):
-    """Follow the people picked at the end of onboarding (same rules as following from a profile)."""
+    """Follow users picked at end of onboarding."""
     t1 = timestamp()
     uid = _uid(request)
     if not uid:
@@ -2976,18 +2970,17 @@ async def new_user_coupon(request: Request, ndcId: int):
 @profile_methods.post("/x{ndcId}/s/coupon/new-user-coupon/claim")
 @profile_methods.post("/g/s/coupon/new-user-coupon/claim")
 async def claim_coupon(request: Request, ndcId: int = 0):
-    """AltAmino has no new-user coupons (the list above is always empty)."""
+    """AltAmino has no new-user coupons; list above is always empty."""
     t1 = timestamp()
     return Errors.DataNotExist(timestamp() - t1, lang=_lang(request))
 
 
-# ================================================================== account push settings (merged from the former
-# gap_misc router)
+# account push settings
 
 
 @profile_methods.get("/g/s/account/push-settings")
 async def account_push_settings(request: Request):
-    """One row per joined community with its own push switch (the same flag /x{n}/s/user-profile/push edits)."""
+    """One push switch per joined community (same as /x{n}/s/user-profile/push)."""
     t1 = timestamp()
     uid = _uid(request)
     if not uid:

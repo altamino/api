@@ -35,7 +35,7 @@ _config_cache: dict = {}  # resourceUrl -> (fetched_at, config)
 
 
 def _builtin_bubble(bubble_id, ndcId):
-    """The bubble the app draws itself; the default and removed bubbles answer as this one."""
+    """Base bubble drawn by the app; used for the default and removed bubbles."""
     return {
         "chatBubble": {
             "bubbleId": bubble_id,
@@ -114,7 +114,7 @@ async def _bubble_dto(uid, ndcId, bubble_id):
 async def bubble_templates(
     request: Request, ndcId: int = 0, start: int = 0, size: int = 25
 ):
-    """Every store bubble is a template (config.json of its zip + its background image)."""
+    """Store bubbles as templates: config.json plus the background image."""
     t1 = timestamp()
     if not _uid(request):
         return Errors.InvalidSession(timestamp() - t1, lang=request.state.lang)
@@ -171,7 +171,7 @@ async def bubble_templates(
 
 
 def _read_package(raw: bytes):
-    """-> (config, background bytes, background ext). Raises ValueError on anything malformed."""
+    """-> (config, background bytes, ext). Raises ValueError if malformed."""
     if not raw or len(raw) > MAX_ZIP or not raw.startswith(b"PK\x03\x04"):
         raise ValueError("not a bubble package")
     with zipfile.ZipFile(io.BytesIO(raw)) as zf:
@@ -220,7 +220,7 @@ async def _store_package(bubble_id, raw, background, ext, version):
 @store.post("/x{ndcId}/s/chat/chat-bubble/templates/{templateId}/generate")
 @store.post("/g/s/chat/chat-bubble/templates/{templateId}/generate")
 async def generate_bubble(request: Request, templateId: str, ndcId: int = 0):
-    """body = publish.zip (config.json + images) -> a personal bubble owned by the author."""
+    """body = publish.zip (config.json + images) -> author-owned personal bubble."""
     t1 = timestamp()
     uid = _uid(request)
     if not uid:
@@ -550,8 +550,7 @@ async def storesections(request: Request, ndcId: int = 0):
 @store.get("/x{ndcId}/s/chat/chat-bubble/{bubbleId}")
 @store.get("/g/s/chat/chat-bubble/{bubbleId}")
 async def get_chat_bubble(request: Request, bubbleId: str, ndcId: int = 0):
-    """The default bubble and bubbles removed from the store answer as the built-in bubble so the app
-    caches the answer instead of asking again for every message (a 400 is not cached)."""
+    """Default/removed bubbles answer as built-in so the app caches it."""
     t1 = timestamp()
     if bubbleId == DEFAULT_BUBBLE_ID:
         return Base.Answer(

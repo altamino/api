@@ -141,7 +141,7 @@ async def preview_profiles(db, access, source, room):
             continue
         seen.add(uid)
         try:
-            # Respect invisibility and disabled community accounts.
+            # respect invisibility and disabled community accounts
             if not await access.visible(uid, source):
                 continue
             member = await users.find_one({"id": uid, "status": {"$nin": [5, 9, 10]}})

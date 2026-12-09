@@ -1,25 +1,4 @@
-"""Backfill `consecutiveDaysOfCheckIns` / `lastCheckInDate` on member rows.
-
-The streak leaderboard reads those two fields from `x{ndc}.Users` instead of
-scanning every member's whole check-in history. Rows created before that change
-do not have them, so until a member checks in again they are missing from the
-leaderboard. This script fills them in from the existing `checkInHistory`.
-
-    # dry run first (writes nothing):
-    python scripts/backfill_streaks.py --dry-run
-    # then for real:
-    MONGODB_CONNECTION_STRING=... MONGODB_MAIN_DB=... python scripts/backfill_streaks.py
-    # or:
-    python scripts/backfill_streaks.py --uri "mongodb://..." --db altamino
-
-`consecutiveDaysOfCheckIns` is the streak ending on the member's last check-in
-day; if that day is neither today nor yesterday (UTC) the streak is broken and
-the value is set to 0. `lastCheckInDate` is that last day. The date rule matches
-the running API (server UTC days, see helpers.checkins.server_today).
-
-Safe to re-run: it only sets these two fields and never touches `checkInHistory`
-or rewards.
-"""
+"""Backfill member streak fields (consecutiveDaysOfCheckIns, lastCheckInDate) from checkInHistory; safe to re-run."""
 
 import argparse
 import os

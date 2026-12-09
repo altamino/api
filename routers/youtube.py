@@ -1,8 +1,4 @@
-"""YouTube playback (DM messages, screening rooms): the app asks for a video id, the ytdl worker fills the cache.
-
-App:    GET /g/s/media/youtube/{videoId} -> {"youtube": {status: pending|ready|failed, url, resolution, duration}}
-Worker: /internal/ytdl/... with the X-Ytdl-Key header (claim a job, upload the mp4 in parts, finish or fail)
-"""
+"""YouTube playback for DM/screening rooms; the ytdl worker fills the cache."""
 
 import asyncio
 from time import time as timestamp
@@ -17,9 +13,7 @@ from objects import Base, Errors
 
 youtube_router = APIRouter()
 youtube_router.route_class = CachableRoute
-ytdl_worker = (
-    APIRouter()
-)  # plain routes: the worker is not an app client (no device id / request signature)
+ytdl_worker = APIRouter()  # plain routes: worker has no device id / request signature
 
 
 @youtube_router.get("/g/s/media/youtube/{videoId}")

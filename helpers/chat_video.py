@@ -1,12 +1,12 @@
 """Bounded native chat-video multipart, parsed in RAM without temporary files."""
 
+import json
+import re
+import struct
 from dataclasses import dataclass
 from email import policy
 from email.parser import BytesParser
 from io import BytesIO
-import json
-import re
-import struct
 
 from PIL import Image
 
@@ -145,11 +145,7 @@ def _boxes(blob, start, end):
 
 
 def video_info(blob):
-    """Validate MP4 structure and an actual video track; derive duration/dimensions.
-
-    The normal media CDN serves the original validated bytes. This is not a
-    transcoder or an assertion that every device supports every MP4 codec.
-    """
+    """Validate MP4 structure and a video track; derive duration/dimensions."""
     if not isinstance(blob, bytes) or not blob or len(blob) > MAX_VIDEO_BYTES:
         raise ValueError("Video exceeds the limit")
     top = list(_boxes(blob, 0, len(blob)))

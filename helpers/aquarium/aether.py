@@ -9,9 +9,7 @@ from helpers.config import Config
 
 
 class _Aether:
-    """
-    AES-128 / AES-192 / AES-256 encryption facade singleton.
-    """
+    """AES-128/192/256 encryption facade singleton."""
 
     def __init__(self, key_bits: int = 256, key: bytes | str | None = None):
         if key_bits not in (128, 192, 256):
@@ -19,8 +17,7 @@ class _Aether:
 
         if key is not None:
             self.key = key if isinstance(key, bytes) else key.encode()
-            # AES only takes these lengths; catching it here gives a clear error
-            # instead of a Cipher() failure at import time.
+            # AES only accepts these lengths; fail early with a clear error
             if len(self.key) not in (16, 24, 32):
                 raise ValueError(
                     f"AES key must be 16, 24 or 32 bytes, got {len(self.key)}"
@@ -47,11 +44,7 @@ class _Aether:
         return urlsafe_b64encode(self._encrypt_raw(data))
 
     def encrypt_hex(self, data: bytes | str) -> str:
-        """Hex form of the ciphertext, for values used as opaque identifiers.
-
-        Unlike base64 there is never any "=" padding and every character is
-        in [0-9a-f], which is what Turnstile accepts for its cdata field.
-        """
+        """Hex ciphertext for opaque IDs; no "=" padding, only [0-9a-f] chars."""
         return self._encrypt_raw(data).hex()
 
     # alias for encrypt

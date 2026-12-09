@@ -38,7 +38,7 @@ def source_key(value):
         "static.altamino.top",
     ):
         return None
-    # Only immutable first-party image uploads; never follow an arbitrary URL.
+    # only immutable first-party image uploads; never follow arbitrary URLs
     key = url.path.lstrip("/")
     if not key.startswith(Config.S3_IMAGES_FOLDER):
         return None
@@ -98,7 +98,7 @@ def variant(key):
         ),
     )
     bucket = Config.S3_BUCKET_NAME
-    # Include source ETag so a changed object never reuses an old conversion.
+    # include source ETag so a changed object never reuses an old conversion
     meta = s3.head_object(Bucket=bucket, Key=key)
     if not 0 < meta["ContentLength"] <= MAX_BYTES:
         return None
@@ -133,7 +133,7 @@ def variant(key):
 async def compatible_profile(profile, ua):
     if not isinstance(profile, dict) or not affected(ua):
         return profile
-    # Limit to actual profile artwork; don't touch descriptions, links, etc.
+    # touch profile artwork only, not descriptions or links
     keys = set()
 
     def gather(value):
@@ -160,7 +160,7 @@ async def compatible_profile(profile, ua):
     replacements = {}
     for key in keys:
         try:
-            # Skip work when both workers are busy instead of queueing many requests.
+            # skip work when both workers are busy instead of queueing
             if LIMIT.locked():
                 continue
             async with LIMIT:

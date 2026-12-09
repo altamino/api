@@ -1,17 +1,13 @@
-"""Bounded Mongo outbox; Redis is a wake-up signal, never the durable store.
-
-Delivery is at least once at the socket-write boundary (native client has no ACK).
-Messages/notifications remain the authoritative, unbounded REST history.
-"""
+"""Bounded Mongo outbox with Redis only as a wake-up; delivery is at least once at the socket, REST keeps history."""
 
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
+
 from bson import BSON
 from pymongo import UpdateOne
 
-# Each member has ONE document that every chat message rewrites: keep it small (was 128 events / 64 KB,
-# ~357 KB per document and ~880 MB in total, which pinned Mongo CPU). Missed messages stay in the chat history.
+# keep member docs small; large events once pinned Mongo CPU (~880MB)
 MAX_EVENTS = 32
 MAX_EVENT_BYTES = 16384
 RETENTION = timedelta(days=3)
@@ -36,7 +32,7 @@ def is_durable(message, kind):
 
 
 async def enqueue(database, message, targets, kind=0):
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     seq = {"$add": [{"$ifNull": ["$sequence", 0]}, 1]}
     targets = list(
         dict.fromkeys(uid for uid in targets if isinstance(uid, str) and uid)
@@ -47,8 +43,7 @@ async def enqueue(database, message, targets, kind=0):
     command = {"message": message, "type": kind}
     if len(targets) > 1 and os.getenv("WS_SHARED_OUTBOX", "0") == "1":
         ref = uuid4().hex
-        # Persist the shared payload before any recipient can reference it.
-        # The extra retention margin exceeds the recipient reference lifetime.
+        # persist the shared payload before recipients reference it
         await database["WsSharedEvents"].insert_one(
             {
                 "_id": ref,
@@ -99,7 +94,7 @@ async def enqueue(database, message, targets, kind=0):
 
 
 async def load_after(database, uid, cursor, epoch=None):
-    cutoff = datetime.now(timezone.utc) - RETENTION
+    cutoff = datetime.now(UTC) - RETENTION
     after = (
         cursor
         if epoch is None
@@ -138,7 +133,7 @@ async def load_after(database, uid, cursor, epoch=None):
         for e in events:
             if "eventRef" in e:
                 if e["eventRef"] not in payloads:
-                    # Never silently acknowledge an event that could not be loaded.
+                    # never ack an event that failed to load
                     raise RuntimeError("Shared delivery event unavailable")
                 e["command"] = payloads[e["eventRef"]]
     return row
@@ -158,7 +153,7 @@ async def acknowledge(database, key, sequence, epoch):
                         ]
                     },
                     "epoch": {"$literal": epoch},
-                    "expiresAt": {"$literal": datetime.now(timezone.utc) + RETENTION},
+                    "expiresAt": {"$literal": datetime.now(UTC) + RETENTION},
                 }
             }
         ],

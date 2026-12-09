@@ -25,7 +25,7 @@ def _iso(dt):
 
 
 async def _sync_profile(db, ndcId: int, creator_uid: str):
-    """influencerInfo on the community profile mirrors the club (fee and live fan count)."""
+    """Mirror the club (fee and live fan count) into the community profile."""
     club = await club_enabled(db, ndcId, creator_uid)
     users = db.get(f"x{ndcId}", "Users")
     if not club:
@@ -80,7 +80,7 @@ async def _fan_club_json(db, ndcId: int, fan_uid: str, creator_uid: str) -> dict
 @fan_clubs.post("/x{ndcId}/s/influencer/creator-config")
 @validauth_required
 async def creator_config(request: Request, ndcId: int):
-    """The creator tunes their own club; only a leader can grant it in the first place."""
+    """Creator tunes their own club; only a leader can grant it."""
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
@@ -320,7 +320,7 @@ async def subscribe(request: Request, ndcId: int, creatorUid: str):
         if not club or not await is_member(db, ndcId, creatorUid):
             return Errors.DataNotExist(timestamp() - t1, lang=request.state.lang)
         coins = int(club["monthlyFee"])
-        # Claim the transaction id first (unique index) so concurrent retries cannot double-charge.
+        # claim the transaction id first; concurrent retries can't double-charge
         try:
             await payments.insert_one(
                 {
@@ -405,7 +405,7 @@ async def subscription_config(request: Request, ndcId: int, creatorUid: str):
 @fan_clubs.delete("/x{ndcId}/s/influencer/{creatorUid}/subscribe")
 @validauth_required
 async def unsubscribe(request: Request, ndcId: int, creatorUid: str):
-    """A paid month stays active until it expires; afterwards the record can be removed."""
+    """A paid month stays active until expiry, then the record can be removed."""
     t1 = timestamp()
     uid = request.state.session["uid"]
     db = await Database().init()

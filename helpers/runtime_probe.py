@@ -59,7 +59,7 @@ class Probe:
             except asyncio.CancelledError:
                 raise
             except Exception:
-                # Observability must never interfere with delivery or user requests.
+                # observability must never interfere with delivery or user requests
                 pass
 
     def start(self):

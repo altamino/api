@@ -1,15 +1,4 @@
-"""ACM login through the installed AltAmino (works with the Play Store build, whatever its signature).
-
-1. ACM  POST /g/s/acm/link-login            -> {code, pollToken, url, expiresIn}   (no session needed)
-2. ACM opens AltAmino's ForwardActivity with url = https://altamino.top/p/acm-<code>; AltAmino asks
-   GET /g/s/link-resolution?q=acm-<code> with the user's own session -> approve() binds the code to that uid
-   and answers a link to the user's own profile.
-3. ACM  POST /g/s/acm/link-login/poll {code, pollToken} -> {status: pending} or the normal login answer
-   (auid, account, userProfile, secondSecret, sid) with a NEW session of its own.
-
-Safety: code + separate poll secret, 2 minutes, single use, the AltAmino request must come from the same IP
-as the ACM request, banned accounts refused, and the account gets a system notice.
-"""
+"""ACM login via the installed AltAmino: single-use code plus separate poll secret, 2-minute TTL, same IP required."""
 
 import hashlib
 import secrets
@@ -200,8 +189,7 @@ async def poll(request: Request):
         "sid": await SessionProcessor.Make(uid, ip, row.get("clientType", 100)),
     }
     if user.get("passwordHash"):
-        # ACM keeps {email, secondSecret} as its keychain and logs in again with POST /auth/login (prefix 54),
-        # which reads clientType from the decrypted secret
+        # ACM stores {email, secondSecret}; login later via POST /auth/login
         answer["email"] = user.get("email") or ""
         answer["secondSecret"] = (
             f"54 {Ferret.encrypt(dumps({'p': ip, 't': tmstmp, 'i': uid, 'h': user['passwordHash'], 'clientType': row.get('clientType', 100)})).decode()}"

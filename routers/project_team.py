@@ -1,8 +1,8 @@
-"""Private Project Team console. All permissions are checked against the live account."""
+"""Private Project Team console; permissions checked against the live account."""
 
 import re
 import secrets
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
@@ -329,8 +329,7 @@ def composition(data):
                 "mediaList": [[100, cover, None]],
             }
         ]
-        # Native getFirstLinkSnippet requires a non-null first media URL.
-        # Keep content readable for clients without rich cards.
+        # native getFirstLinkSnippet needs a non-null first media URL
         content = title + "\n" + content + "\n" + url
     if len(content) > 2000:
         raise ValueError("message too long")
@@ -374,7 +373,7 @@ async def project_preview(request: Request):
         except (ValueError, TypeError, AttributeError):
             return bad(request)
         token = str(uuid4())
-        # A short-lived confirmed plan; actual targets revalidated on send.
+        # a short-lived confirmed plan; actual targets revalidated on send
         await get_redis().set(
             "project:preview:" + token,
             __import__("json").dumps(
@@ -417,7 +416,7 @@ async def dispatch_message(
     )
     msg["projectTeamMessage"] = True
     table = db.get(f"x{ndc}", "_Chat:" + tid)
-    # Deterministic _id makes retrying a request safe even without a unique messageId index.
+    # deterministic _id makes retries idempotent without a unique index
     msg["_id"] = msg_id
     try:
         await table.insert_one(msg)
@@ -503,7 +502,7 @@ async def project_send(request: Request):
                     "threadIds": plan["threadIds"],
                     "style": plan["style"],
                     "state": "running",
-                    "createdAt": datetime.now(timezone.utc),
+                    "createdAt": datetime.now(UTC),
                     "results": [],
                 }
             )
@@ -517,7 +516,7 @@ async def project_send(request: Request):
                 results.append({"threadId": row["id"], "state": "access-revoked"})
                 break
             try:
-                # Recheck state immediately before delivery.
+                # recheck state immediately before delivery
                 current = await db.get(f"x{ndc}", "Chats").find_one(
                     {"id": row["id"], "status": 0, **PUBLIC}
                 )
@@ -618,7 +617,7 @@ async def project_moderate(request: Request):
                     "reason": reason,
                     "seconds": seconds if action == "slow" else None,
                     "announcement": announcement,
-                    "createdAt": datetime.now(timezone.utc),
+                    "createdAt": datetime.now(UTC),
                     "state": "running",
                 }
             )
@@ -631,7 +630,7 @@ async def project_moderate(request: Request):
             "unhide": {"status": 0},
             "feature": {
                 "featuredType": 1,
-                "featuredTime": int(datetime.now(timezone.utc).timestamp() * 1000),
+                "featuredTime": int(datetime.now(UTC).timestamp() * 1000),
                 "featuredDuration": 3600,
                 "featuredBy": actor["id"],
             },
@@ -706,7 +705,7 @@ async def project_history(request: Request):
         db.close()
 
 
-# Additional tools remain scoped to public chats, with explicit actor audit.
+# extra tools stay scoped to public chats, with explicit actor audit
 async def scoped_chat(db, data):
     ndc = scope(data.get("ndcId"))
     tid = identifier(data.get("threadId"))
@@ -745,7 +744,7 @@ async def project_members(request: Request):
             except ValueError:
                 query["nickname"] = {"$regex": re.escape(q), "$options": "i"}
         result = []
-        now = int(datetime.now(timezone.utc).timestamp())
+        now = int(datetime.now(UTC).timestamp())
         async for m in (
             db.get(f"x{ndc}", "Users")
             .find(query, {"id": 1, "nickname": 1, "role": 1})
@@ -814,7 +813,7 @@ async def project_member_timeout(request: Request):
             "project:member-rate:" + actor["id"], "1", ex=2, nx=True
         ):
             return Errors.TooManyRequest(lang=request.state.lang)
-        now = int(datetime.now(timezone.utc).timestamp())
+        now = int(datetime.now(UTC).timestamp())
         until = now + seconds if seconds else 0
         try:
             await col.insert_one(
@@ -827,7 +826,7 @@ async def project_member_timeout(request: Request):
                     "targetUid": uid,
                     "seconds": seconds,
                     "reason": reason,
-                    "createdAt": datetime.now(timezone.utc),
+                    "createdAt": datetime.now(UTC),
                     "state": "running",
                 }
             )
@@ -836,7 +835,7 @@ async def project_member_timeout(request: Request):
         key = "projectTimeouts." + uid
         update = {"$set": {key: until}} if seconds else {"$unset": {key: ""}}
         table = db.get(f"x{ndc}", "Chats")
-        # Compare membership and organizer roles again when mutating.
+        # compare membership and organizer roles again when mutating
         result = await table.update_one(
             {
                 "id": tid,
@@ -888,7 +887,7 @@ async def project_edit_chat(request: Request):
                         "title": row.get("title"),
                         "description": row.get("description"),
                     },
-                    "createdAt": datetime.now(timezone.utc),
+                    "createdAt": datetime.now(UTC),
                     "state": "running",
                 }
             )
@@ -900,9 +899,7 @@ async def project_edit_chat(request: Request):
                 "$set": {
                     "title": title,
                     "description": description,
-                    "modifiedTime": datetime.now(timezone.utc).strftime(
-                        "%Y-%m-%dT%H:%M:%SZ"
-                    ),
+                    "modifiedTime": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 }
             },
         )

@@ -25,8 +25,7 @@ async def make_link(request: Request, ndcId: int = 0):
     t1 = timestamp()
     data = request.state.json_body
 
-    # A JSON object or bool in either field would be read by MongoDB as a
-    # filter operator or a numeric match, so both must be the plain types.
+    # require plain types; object/bool values become Mongo operators
     if (
         not isinstance(data, dict)
         or type(data.get("objectType")) is not int
@@ -76,8 +75,7 @@ async def make_link(request: Request, ndcId: int = 0):
         if data["objectType"] == 0 and ndcId == 0:
             code = check["aminoId"]
         else:
-            # A short code is the only handle for this object; retry on the
-            # (unlikely) collision so two objects never share a code.
+            # retry the short-code collision so no two objects share a code
             code = Generator.RealString(8)
             for _ in range(10):
                 if not await links_table.find_one({"code": code}, {"_id": 1}):
@@ -139,9 +137,7 @@ async def resolute_link(request: Request, q: str, ndcId: int = 0):
     else:
         code_type, query = match.group("type"), match.group("code")
 
-    if query.startswith(
-        "acm-"
-    ):  # ACM login approved by the logged-in AltAmino (routers/acm_link_login.py)
+    if query.startswith("acm-"):  # ACM login approved by the logged-in AltAmino
         db.close()
         from routers.acm_link_login import approve
 
@@ -185,7 +181,7 @@ async def resolute_link(request: Request, q: str, ndcId: int = 0):
             spent_time=timestamp() - t1,
         )
 
-    # Native ForwardActivity strips /p/ before asking the resolver.
+    # native ForwardActivity strips /p/ before asking the resolver
     from uuid import UUID
 
     try:

@@ -1,4 +1,4 @@
-"""Existing community response contract, Mongo-side matching/order/pagination."""
+"""Community response contract; Mongo-side matching, order, pagination."""
 
 import base64
 import hashlib
@@ -14,8 +14,7 @@ from helpers.config import Config
 from helpers.functions import calculate_page_tokens, parse_page_token
 from objects import Communities
 
-# Lists and search: communities with current activity first (in ranking order), then EVERY quiet one after them
-# (activity gate at its floor), ordered by their own score. Nothing is dropped, so quiet segments still fill.
+# active communities first by rank, then quiet ones by score
 QUIET_GATE = 0.21
 
 
@@ -36,8 +35,7 @@ def normalize_segment(value):
 
 
 def request_content_segment(request):
-    # Native ApiService sends ContentLanguageService's selected language in NDCLANG,
-    # NOT the interface locale (which is sent in Accept-Language).
+    # NDCLANG is the content language, not the Accept-Language locale
     if request is None:
         return None
     return normalize_segment(request.headers.get("NDCLANG")) or normalize_segment(
@@ -47,7 +45,7 @@ def request_content_segment(request):
 
 async def resolve_segment(db, uid, language=None, request=None):
     header = request_content_segment(request)
-    # Older native clients may append a second language to a stale module URL.
+    # older clients may append a second language to a stale module URL
     if request is not None:
         params = request.query_params
         raw = (
@@ -68,8 +66,7 @@ async def resolve_segment(db, uid, language=None, request=None):
         segment = normalize_segment(value)
         if segment:
             return segment
-    # The stored choice wins over the NDCLANG header: after a restart a client
-    # can send a stale interface locale, which used to reset the selection.
+    # stored choice beats NDCLANG; a restart can send a stale locale
     if uid:
         row = await db.get(table="Users").find_one({"id": uid}, {"lang": 1}) or {}
         segment = normalize_segment(row.get("lang"))
@@ -91,7 +88,7 @@ def text_expression(q):
     name = {"$ifNull": ["$nameNorm", ""]}
     nt = {"$ifNull": ["$nameTokens", []]}
     all_words = {"$setIsSubset": [qt, nt]}
-    # Text tier always precedes the independent quality score.
+    # text tier always outranks the quality score
     dice = {
         "$max": {
             "$map": {
@@ -310,7 +307,7 @@ async def select(
         ]
     else:
         pipe += [{"$set": {"_text": 0}}]
-    # Keep public profile projections and diagnostic metrics out of the ranking sort.
+    # exclude profile projections and metrics from the ranking sort
     pipe += [
         {
             "$project": {
@@ -326,7 +323,7 @@ async def select(
             }
         }
     ]
-    # Re-check current source visibility before count and pagination. No stale private cache.
+    # recheck source visibility before count/pagination; no stale cache
     pipe += [
         {
             "$lookup": {
@@ -413,8 +410,7 @@ async def select(
     if mode != "search":
         order = {"_quiet": 1, "_score": -1, "id": 1}
     else:
-        # Search: exact Amino ID / exact name always first; then active matches, then quiet matches,
-        # each by how well the text matches and then by score. Every match stays in the results.
+        # exact id/name first, then active, then quiet; relevance, then score
         data += [{"$set": {"_exact": {"$cond": [{"$gte": ["$_text", 100]}, 1, 0]}}}]
         order = {"_exact": -1, "_quiet": 1, "_text": -1, "_score": -1, "id": 1}
     data += [
@@ -454,7 +450,7 @@ async def select(
 
 
 async def fallback(db, uid, q, query, start, size):
-    # ID first also during startup, stale snapshots or feature rollback.
+    # ID order also during startup, stale snapshots or rollback
     table = db.get(table="Communities")
     if q:
         escaped = re.escape(q)

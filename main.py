@@ -1,5 +1,3 @@
-# import
-
 import asyncio
 import logging
 import os
@@ -76,13 +74,11 @@ from routers.view_once import view_once
 from routers.wallet_history import wallet_history
 from routers.youtube import youtube_router, ytdl_worker
 
-# app things
 _BG_LOCK = None
 
 
 def _background_owner() -> bool:
-    """With several uvicorn workers only one runs the background loops (broadcasts, renewals, ranking, Play RTDN...):
-    the first worker that takes this lock. The lock goes away with the process, so a restarted worker can take it."""
+    """Only one uvicorn worker runs background loops, via a flock that dies with the process so a restart can retake it."""
     global _BG_LOCK
     try:
         import fcntl
@@ -99,12 +95,7 @@ class _BodyTooLarge(Exception):
 
 
 class BodyLimitMiddleware:
-    """Reject request bodies above a hard ceiling before the app buffers them.
-
-    Checks both the declared Content-Length and the bytes actually received, so
-    a missing or lying header does not help. Raw ASGI so nothing is buffered
-    twice.
-    """
+    """Reject oversized bodies before buffering, checking both declared Content-Length and actual bytes in raw ASGI."""
 
     def __init__(self, app, max_bytes: int):
         self.app = app
@@ -153,7 +144,7 @@ class BodyLimitMiddleware:
             pass
 
 
-# /x123/... and /g/s-x123/... (both forms carry a community id in the path)
+# /x123/... and /g/s-x123/... both carry a community id
 _NDC_PATH = re.compile(r"/(?:s-x|x)(\d+)(?:/|$)")
 
 
@@ -181,12 +172,7 @@ def _ndc_id_from_scope(scope):
 
 
 class CommunityGuardMiddleware:
-    """Reject writes that name a community that does not exist.
-
-    Only write methods are checked: MongoDB creates a database on the first
-    write, not on reads, so reads need no guard. The existence check is an O(1)
-    Redis lookup (see helpers.community_registry), not a Mongo query.
-    """
+    """Reject writes naming a nonexistent community; existence is an O(1) Redis lookup, as only writes are checked."""
 
     def __init__(self, app):
         self.app = app
@@ -279,8 +265,7 @@ _CLIENT_VERSION = re.compile(r"(?:Main/|com\.[\w.]+/)([\d.]+)")
 
 
 def _client_version(ua):
-    """Short client tag for the request log: 3.29.0 = iOS Amino, 3.20.0 = AltAmino Android, 3.22.0 = AltTeam,
-    3.7.x = ACM. No other part of the user agent is logged."""
+    """Short client tag for the request log (iOS Amino, AltAmino Android, AltTeam, ACM); no other UA data is logged."""
     m = _CLIENT_VERSION.search(ua or "")
     return m.group(1)[:12] if m else "-"
 
@@ -290,8 +275,7 @@ DEFAULT_THEME_PACK = "https://media.altamino.top/ndc-themes/default-rev1.ndtheme
 
 
 def _fill_theme_packs(node):
-    """ACM's theme editor waits for the community theme pack download forever when there is none (127 communities
-    never got one). Give it the neutral default pack (#1B1C43, plain background) so the editor opens."""
+    """Supply the neutral default theme pack where missing, so ACM's theme editor does not hang forever without one."""
     changed = False
     if isinstance(node, dict):
         tp = node.get("themePack")
@@ -342,11 +326,11 @@ async def acm_default_theme_pack(request, call_next):
 async def log_requests(request, call_next):
     path = request.scope.get("path", "")
     if _COMMUNITY_PATH.match(path) and ("/g-vote" in path or "/g-comment" in path):
-        # global-scope votes/comments sent with a community id (stories in Discover): same post, same pool
+        # global-scope votes/comments with a community id (discover stories)
         path = _GLOBAL_SEGMENT.sub(lambda m: "/" + m.group(1), path)
         request.scope["path"] = path
         request.scope["raw_path"] = path.encode()
-    # Access log is opt-in (DEBUG): skip the header/UA/session work entirely otherwise.
+    # access log is opt-in (DEBUG); skip header/UA/session work otherwise
     if not log.isEnabledFor(logging.DEBUG):
         return await call_next(request)
     start = time.perf_counter()
@@ -386,7 +370,7 @@ async def health():
     return {"alive": True}
 
 
-# specific routers first so their routes win over the older generic stubs
+# specific routers first so they win over older generic stubs
 app.include_router(avatar_review_router, prefix="/api/v1")
 app.include_router(broadcast, prefix="/api/v1")
 app.include_router(acm_invitations, prefix="/api/v1")
@@ -450,9 +434,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-# Outermost: reject oversized request bodies before anything buffers them.
+# outermost: reject oversized bodies before anything buffers them
 app.add_middleware(BodyLimitMiddleware, max_bytes=Config.MAX_REQUEST_BODY)
-# Also outermost: reject writes that name a non-existent community (x{N} db spam).
+# also outermost: reject writes naming a non-existent community
 app.add_middleware(CommunityGuardMiddleware)
 
 
@@ -464,8 +448,7 @@ async def custom_403_handler(_, __):
 @app.exception_handler(404)
 @app.exception_handler(405)
 async def custom_404_handler(request, __):
-    # Never read or print the body here: it may hold a password sent to a
-    # mistyped path.
+    # never read the body: it may hold a password sent to a mistyped path
     print("No path like:", request.url.path)
     return Errors.InvalidPath(lang=request.headers.get("NDCLANG", "en"))
 
@@ -473,7 +456,7 @@ async def custom_404_handler(request, __):
 @app.exception_handler(422)
 @app.exception_handler(RequestValidationError)
 async def custom_422_handler(request, exc: RequestValidationError):
-    # Log which fields failed, never their values (a password can be a value).
+    # log which fields failed, never their values
     fields = sorted({str(err.get("loc", ())[-1]) for err in exc.errors()})
     print("Validation error on", request.url.path, "fields:", fields)
     return Errors.CantProcessData(lang=request.headers.get("NDCLANG", "en"))
@@ -516,7 +499,7 @@ async def custom_500_handler(_, __):
     return Errors.InternalServerError(lang=_.headers.get("NDCLANG", "en"))
 
 
-# Audit aggregates are bounded and contain no routes, tokens or user contents.
+# audit aggregates are bounded; no routes, tokens or user content
 from helpers.runtime_probe import Probe, RequestTimingMiddleware
 
 _performance_probe = Probe("api")

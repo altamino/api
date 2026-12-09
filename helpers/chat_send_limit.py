@@ -16,7 +16,7 @@ MEDIA_BURST = 10
 MEDIA_PER_SECOND = 3
 BUCKET_TTL_SECONDS = 60
 
-# Redis TIME plus a single script makes the budget atomic across workers.
+# redis TIME in one script keeps the budget atomic across workers
 BUCKET_SCRIPT = """
 local clock=redis.call('TIME')
 local now=tonumber(clock[1])*1000+math.floor(tonumber(clock[2])/1000)
@@ -81,7 +81,7 @@ def chat_send_limiter(func):
             or not session.get("uid")
         ):
             return await regular(*args, **kwargs)
-        # Multipart video, text, audio, call control and invalid metadata retain the existing path.
+        # non-photo requests keep the normal path
         content_type = (
             request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         )
@@ -90,8 +90,7 @@ def chat_send_limiter(func):
             return await regular(*args, **kwargs)
         if await consume(session["uid"]):
             return await func(*args, **kwargs)
-        # hex, not base64: this value is sent as Turnstile's cdata, which
-        # only accepts alphanumerics, "_" and "-" (base64 adds "=")
+        # hex (not base64): Turnstile cdata allows only alnum, "_", "-"
         inspector = Aether.encode_hex(
             dumps(
                 {"case": "send-message-media", "user": UUID(session["uid"]).hex},

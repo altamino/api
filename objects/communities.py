@@ -11,11 +11,7 @@ from .user import User
 
 
 def _safe_cover(url):
-    """A community cover as a media list, or None if it is missing/foreign.
-
-    MediaList.Item raises on a foreign or malformed link; one bad record must
-    not break the community list for everybody.
-    """
+    """Community cover as a media list, or None if missing/foreign."""
     if not isinstance(url, str) or not url:
         return None
     try:
@@ -221,7 +217,7 @@ _DEFAULT_PAGES = [
 
 
 def _build_leaderboards(conf: dict) -> list:
-    # The native ACM uses string IDs 1..5 and expects all five built-in rows.
+    # native ACM uses string ids 1..5 and expects all five built-in rows
     rows = conf.get("leaderboardList")
     indexed = (
         {str(row.get("id")): row for row in rows if isinstance(row, dict)}
@@ -303,7 +299,7 @@ def _heads_cache_key(ndc_id) -> str:
 
 
 async def _invalidate_head_cache(ndc_id) -> None:
-    """Drop the cached leader/agent list for a community after a role change."""
+    """Drop cached leader/agent list after a role change."""
     from helpers.database.redis import get as get_redis
 
     try:
@@ -313,12 +309,7 @@ async def _invalidate_head_cache(ndc_id) -> None:
 
 
 async def _get_community_head_list(table, ndcId: int, agent_id: str) -> list:
-    """Active leaders/agents of the community, cached briefly.
-
-    Unbounded ``find`` over every staff document; it is viewer-independent (the
-    profile's ``followingStatus`` is always 0 here) so it is safe to share across
-    requests. Role changes call :func:`invalidate_head_cache`.
-    """
+    """Active leaders/agents, cached briefly (viewer-independent)."""
     from orjson import dumps as _dumps
     from orjson import loads as _loads
 
@@ -383,8 +374,7 @@ async def _compute_community_heat(table, tz_offset_days: int = 0) -> float:
         date_str(now_local - timedelta(days=i)) for i in range(ACTIVITY_WINDOW_DAYS)
     ]
 
-    # Count valid and active members in one aggregation. Preserve the same
-    # activity window, thresholds and treatment of missing/invalid seconds.
+    # count valid/active members in one pass (same window and thresholds)
     pipeline = [
         {"$match": {"status": {"$nin": VALID_STATUSES_EXCLUDE}}},
         {
@@ -464,7 +454,7 @@ async def _compute_community_heat(table, tz_offset_days: int = 0) -> float:
     expected = _expected_active_ratio(total_valid)
     heat = _ratio_to_heat(ratio, expected)
 
-    # мелкие соо: 2 из 3 не должны давать максимум — нет статистики
+    # мелкие соо: нет статистики, масштабируем heat
     if total_valid < MIN_MEMBERS_FULL_TRUST:
         heat *= total_valid / MIN_MEMBERS_FULL_TRUST
 
@@ -472,7 +462,7 @@ async def _compute_community_heat(table, tz_offset_days: int = 0) -> float:
 
 
 async def _card_community_heat(table, ndc_id):
-    """Share only the numeric heat across API workers, never access decisions."""
+    """Share only numeric heat across workers; never access decisions."""
     import asyncio
     import math
 
@@ -514,7 +504,7 @@ async def _card_community_heat(table, ndc_id):
 class Communities:
     @staticmethod
     async def invalidate_head_cache(ndc_id) -> None:
-        """Drop the cached leader/agent list after a role change."""
+        """Drop cached leader/agent list after a role change."""
         await _invalidate_head_cache(ndc_id)
 
     @staticmethod
@@ -551,8 +541,7 @@ class Communities:
             community_heat = discovery.get("heat", 0.0)
         else:
             table = connection.get(f"x{ndcId}", "Users")
-            # agent, head list and heat are independent lookups: run them together
-            # instead of one after another (this runs once per community in lists).
+            # independent lookups; run concurrently (once per list entry)
             host_xndcId, community_head_list, community_heat = await asyncio.gather(
                 table.find_one({"id": data["agent"]}),
                 _get_community_head_list(table, ndcId, data["agent"]),
@@ -596,7 +585,7 @@ class Communities:
             "content": data.get("description", ""),
             "tagline": data.get("tagline", ""),
             "templateId": data.get("templateId", 9),
-            "communityHeat": community_heat,  # data.get("heat", 0.00),
+            "communityHeat": community_heat,
             "extensions": {},
             "createdTime": data.get("createdTime", "2023-01-01T12:00:00Z"),
             "modifiedTime": data.get("modifiedTime", "2023-01-01T12:00:00Z"),
@@ -758,7 +747,7 @@ class Communities:
                 "frontPageLayout": conf.get("frontPageLayout", 1),
             },
             "promotionalMediaList": _safe_cover(data.get("coverUrl")),
-            # iOS community cards read their cover from launchPage.mediaList[0].
+            # iOS community cards read their cover from launchPage.mediaList[0]
             "launchPage": {"mediaList": _safe_cover(data.get("coverUrl"))}
             if data.get("coverUrl")
             else None,

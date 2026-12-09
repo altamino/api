@@ -33,7 +33,7 @@ def result_message(sides, nickname, lang, randbelow=secrets.randbelow):
     if type(sides) is not int or not 0 <= sides <= 1000000000:
         raise ValueError("unsupported dice")
     value = randbelow(2 if sides == 0 else sides) + 1
-    # Results are plain text. Keep nickname to a single readable line.
+    # plain text; keep nickname to a single readable line
     name = " ".join(str(nickname or "User").split())[:100]
     lang = str(lang).lower().split("-")[0].split("_")[0]
     if sides == 0:

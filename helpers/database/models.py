@@ -1,19 +1,20 @@
+from datetime import UTC, datetime
+from json import loads
+from time import time
+from uuid import uuid4
+
+from marshmallow import Schema
 from marshmallow.fields import (
     UUID,
-    Integer,
-    String,
-    Email,
-    Dict,
-    List,
     Bool,
+    Dict,
+    Email,
     Float,
+    Integer,
+    List,
     Raw,
+    String,
 )
-from marshmallow import Schema
-from datetime import datetime, UTC
-from json import loads
-from uuid import uuid4
-from time import time
 
 from helpers import uuid_to_long
 
@@ -124,7 +125,6 @@ class Global:
         createdTime = String(load_default=dttmn)
         modifiedTime = String(load_default=dttmn)
 
-    # pls god pls
     # db.Devices.createIndex({ uid: 1 })
     # db.Devices.createIndex({ deviceToken: 1 }, { unique: true })
     class Devices(Schema):

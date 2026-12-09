@@ -1,6 +1,5 @@
 from math import ceil
 from time import time
-from typing import Optional, Union
 
 from fastapi import Request
 from fastapi.responses import ORJSONResponse
@@ -18,12 +17,7 @@ from .useragent import UserAgentProcessor
 
 
 class RequestProcessor:
-    """
-    Processor that validates request in middleware.
-    Looks like it have 4 subprocessors. Or we can it call cores? :D
-
-    Made for shorten the code in middleware.
-    """
+    """Validate incoming requests in middleware via four subprocessors."""
 
     """
         Explanation:
@@ -48,9 +42,7 @@ class RequestProcessor:
 
     @staticmethod
     def __is_timestamp_valid(timestamp: int | str):
-        """
-        True if timestamp is good, False if bad
-        """
+        """True when the timestamp is within 300 seconds."""
         if isinstance(timestamp, str):
             if timestamp.isdigit():
                 timestamp = int(timestamp)
@@ -59,18 +51,11 @@ class RequestProcessor:
         return abs(ceil(time()) - ceil(timestamp / 1000)) <= 300
 
     @staticmethod
-    async def Validate(request: Request) -> list[Union[bool, Optional[ORJSONResponse]]]:
-        """
-        pass da request and it will check all possible things here
-
-        if request is good, first element of list (bool) will be true
-        else second element will contain an error that you can just send to user
-
-        the design is very human
-        """
+    async def Validate(request: Request) -> list[bool | ORJSONResponse | None]:
+        """Validate a request; returns [True, None] or [False, error]."""
 
         headers = request.headers
-        data = await request.body() or bytes()
+        data = await request.body() or b""
         user_agent = headers.get("user-agent", "INVALID")
 
         if (user_agent == "INVALID") or (not UserAgentProcessor.Validate(user_agent)):
@@ -107,7 +92,7 @@ class RequestProcessor:
             if not auid or auid != possible_session["uid"]:
                 return [False, Errors.InvalidSession()]
 
-            # A banned/disabled account loses its live session right away.
+            # banned/disabled accounts lose their session immediately
             from helpers.processors.account import (
                 is_blocked,
             )
@@ -118,7 +103,7 @@ class RequestProcessor:
             if is_blocked(await account_status(possible_session["uid"])):
                 return [False, Errors.InvalidSession()]
 
-            # TODO: maybe its insecure, we need to check it
+            # TODO: verify this is secure
             request.state.session = {"validsession": True} | possible_session
         else:
             request.state.session = {"validsession": False}
@@ -131,11 +116,9 @@ class RequestProcessor:
                 "Content-Type", ""
             )  # or "application/octet-stream"
             if content_type.split(";", 1)[0].strip().lower() == "multipart/form-data":
-                # Only the native video-message route supports multipart. The
-                # payload is signed byte-for-byte by the updated original APK;
-                # this is never a generic content-type/signature bypass.
+                # only the native video-message route uses multipart
                 if media_video.is_video_upload(request):
-                    # video + cover to /media/upload (unsigned, like every media upload); parsed and checked by the route
+                    # video+cover go to /media/upload (unsigned); the route validates them
                     if not request.state.session.get(
                         "validsession"
                     ) or not media_video.declared_size_ok(request):
@@ -159,8 +142,7 @@ class RequestProcessor:
                 except (ValueError, TypeError, UnicodeError, KeyError, OverflowError):
                     return [False, Errors.InvalidRequest()]
                 return [True, None]
-            # The legacy ACM composer serializes JSON as a UTF-8 string.
-            # Only the dedicated authenticated one-use broadcast grant accepts it.
+            # legacy composer sends JSON as text/plain; only the one-use grant accepts it
             if content_type.strip().lower() == "text/plain; charset=utf-8":
                 from helpers.acm_broadcast_legacy import consume_legacy
 
@@ -195,7 +177,6 @@ class RequestProcessor:
                 return [False, Errors.InvalidRequest()]
             else:
                 content_length = int(content_length)
-            # check if content_length is valid
 
             if ("media/upload" not in request.url.path) and (
                 not RequestProcessor.__is_weird_content_type_request(
@@ -205,9 +186,7 @@ class RequestProcessor:
                 if not SignatureProcessor.Validate(
                     headers.get("NDC-MSG-SIG", ""), data
                 ):
-                    # Legacy ACM composer cannot sign its serialized JSON.
-                    # Only a fresh, one-use grant from the authenticated push/check
-                    # route is accepted. All other routes still require signatures.
+                    # legacy ACM can't sign JSON; only a fresh one-use grant bypasses
                     from helpers.acm_broadcast_legacy import consume_legacy
 
                     if await consume_legacy(request, data):

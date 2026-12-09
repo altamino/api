@@ -1,26 +1,13 @@
-"""Small concurrency helpers for list endpoints.
-
-Feeds and "list" routes build one DTO per row. ``[await build(x) for x in rows]``
-runs every call strictly one after another, so a page of 25 rows costs the sum
-of 25 round-trips even though the calls are independent. ``gather_map`` runs
-them concurrently and returns the results in the same order, so the serialized
-response is byte-for-byte identical to the sequential version.
-"""
+"""Bounded-concurrency helpers for list endpoints."""
 
 import asyncio
 
-# Bound the number of in-flight per-item calls. Each item usually issues a
-# couple of Mongo/Redis queries, and the shared Mongo pool is finite; a page of
-# 100 rows must not open 100+ simultaneous queries and starve other requests.
+# bound in-flight calls so a page can't exhaust the shared Mongo pool
 DEFAULT_CONCURRENCY = 16
 
 
 async def gather_map(func, items, limit: int = DEFAULT_CONCURRENCY) -> list:
-    """``[await func(x) for x in items]`` with bounded concurrency.
-
-    The returned list preserves the input order, so callers that serialize the
-    result produce the same payload as the sequential version.
-    """
+    """Bounded-concurrency map that preserves input order."""
     items = list(items)
     if not items:
         return []

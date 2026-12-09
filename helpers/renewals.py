@@ -1,13 +1,4 @@
-"""Coin renewals: Amino+ (global Users.aminoPlus) and fan club subscriptions (FanSubscriptions).
-
-A renewal is due when the paid period ended and auto-renew is on. It charges one period at the
-current price, only if the balance covers it, and only once: every write is conditioned on the
-expiry it read, so concurrent sweeps or reads never bill twice. Missed periods are not billed
-retroactively. Without coins (or with auto-renew off) the subscription simply ends.
-
-`lifespan` runs the sweep every minute; the same functions also run on demand when a member's
-status is read, so nobody depends on the timer to see a renewal.
-"""
+"""Coin renewals for Amino+ and fan clubs; one charge per period, guarded by expiry."""
 
 import asyncio
 import logging
@@ -66,7 +57,7 @@ async def renew_amino_plus(db, user: dict) -> dict:
                 db, user["id"], -AMINO_PLUS_PRICE, "amino_plus_subscription"
             )
             return await users.find_one({"id": user["id"]}) or user
-    # no auto-renew or not enough coins: the membership ends (manual grants never carry source "coins")
+    # no auto-renew or low balance ends membership (manual grants excluded)
     ended = await users.update_one(
         {"id": user["id"], "aminoPlus.source": "coins", "aminoPlus.expiresAt": expires},
         [
@@ -98,8 +89,7 @@ async def renew_fan_subscription(db, sub: dict) -> dict | None:
     club = await db.get(table="FanClubs").find_one(
         {"ndcId": sub["ndcId"], "creatorUid": sub["creatorUid"], "enabled": True}
     )
-    # Charge the price the fan actually subscribed at, not the current (possibly
-    # raised) club fee.
+    # charge the subscribed price, not the current (possibly raised) fee
     fee = int(sub.get("price") or 0)
     if not fee:
         fee = int((club or {}).get("monthlyFee") or 0)

@@ -63,8 +63,7 @@ async def _owner(
         )
         return (row or {}).get("hostId")
     if object_type == 7 and parent_id:
-        # The chat id becomes part of a collection name, so it has to be a
-        # plain uuid: anything else makes pymongo raise InvalidName.
+        # chat id goes into a collection name; must be a plain uuid for pymongo
         try:
             if str(UUID(str(parent_id))) != str(parent_id):
                 return None
@@ -101,8 +100,7 @@ async def submit_flag(request: Request, ndcId: int = 0):
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
     if object_type not in OBJECT_TYPES or not object_id:
         return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
-    # parentId ends up in the name of a MongoDB collection, so only a plain
-    # uuid may be stored there.
+    # parentId goes into a collection name: only a plain uuid is allowed
     if parent_id is not None:
         try:
             if str(UUID(str(parent_id))) != str(parent_id):
@@ -121,8 +119,7 @@ async def submit_flag(request: Request, ndcId: int = 0):
         if not await is_member(db, ndcId, uid):
             return Errors.UserNotJoined(timestamp() - t1, lang=request.state.lang)
         table = db.get(f"x{ndcId}", "Flags")
-        # One open report per reporter and object: a repeat updates the reason, it does not
-        # inflate the count shown to moderators.
+        # one open report per reporter/object; repeats update the reason
         await table.update_one(
             {"objectId": object_id, "reporterUid": uid, "status": "pending"},
             {
@@ -316,7 +313,7 @@ async def resolve_flags(request: Request, objectId: str, ndcId: int = 0):
         if not await _require_staff(db, ndcId, uid):
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
         table = db.get(f"x{ndcId}", "Flags")
-        # A moderator may not resolve complaints filed against themselves.
+        # a moderator may not resolve complaints filed against themselves
         pending = await table.find_one(
             {"objectId": objectId, "status": "pending"},
             {"objectType": 1, "parentId": 1},

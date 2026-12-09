@@ -161,7 +161,7 @@ async def discover_candidates(db, lang, q="", ndc=0, auto=True):
 
     rows.sort(key=score, reverse=True)
     if auto:
-        # Interleave communities to keep smaller communities visible.
+        # interleave communities to keep smaller communities visible
         groups = {}
         for c, b in rows:
             groups.setdefault(c["id"], []).append((c, b))

@@ -15,10 +15,7 @@ OFFICIAL_ROLES = (200, 201)
 
 
 def neutral_official_roles(node):
-    """The AltAmino/ACM apps render any profile with global role 200/201 as the official "Team AltAmino"
-    account (User.nickname()/roleName()), hiding the moderator's own name and picture. Global
-    moderators are people, so public profiles carry role 0 for every client but AltTeam; permissions
-    are always read from the database, and the account object (own, with e-mail) keeps the real role."""
+    """Hide global team roles as "Team AltAmino" in public profiles; the DB and own-account object keep the real role."""
     if isinstance(node, dict):
         if (
             node.get("role") in OFFICIAL_ROLES
@@ -43,8 +40,7 @@ def neutral_projected_roles(payload, projection):
     for node, _ in nodes:
         if node.get("role") in OFFICIAL_ROLES and "email" not in node:
             node["role"] = 0
-        # Badges/cosmetics only add or replace data inside profile extensions.
-        # Newly introduced nested profiles retain the exact legacy role handling.
+        # badges only touch profile extensions; nested profiles keep legacy roles
         neutral_official_roles(node.get("extensions"))
 
 
@@ -52,8 +48,7 @@ ALTTEAM_AGENT = "Apple iPhone16,1 iOS v15.0 Main/3.22"  # lib/core/api/constants
 
 
 def _is_altteam(user_agent, path):
-    """AltTeam needs the real staff roles; every other client (AltAmino sends an iPhone-style agent
-    too, "Apple iPhone13,1 iOS v16.5 Main/3.20.0") gets neutral roles on public profiles."""
+    """AltTeam gets real staff roles; other clients get neutral roles on public profiles."""
     return (user_agent or "").startswith(ALTTEAM_AGENT) or "/altteam" in (path or "")
 
 
@@ -84,7 +79,7 @@ async def project_response(
     body = getattr(response, "body", None)
     if not isinstance(body, bytes) or not body or len(body) > 8 * 1024 * 1024:
         return response
-    # Skip media, errors and DTOs without profiles without connecting to Mongo.
+    # skip payloads without profiles before touching Mongo
     if b'"nickname"' not in body or b'"uid"' not in body:
         return response
     try:
@@ -107,8 +102,8 @@ async def project_response(
         response.body = _dumps(payload)
         response.headers["content-length"] = str(len(response.body))
     except Exception:
-        # Cosmetic projection must not prevent login, feeds, chat or moderation.
-        # Remove untrusted/precomputed badges rather than display a stale entitlement.
+        # never block login/feeds/chat/moderation; drop untrusted badges
+        # instead of showing stale entitlement
         def clear(node):
             if isinstance(node, dict):
                 ext = node.get("extensions")

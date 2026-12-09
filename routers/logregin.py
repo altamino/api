@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
+from pymongo.errors import DuplicateKeyError
 from pyotp import TOTP
 
 from helpers import amino_ids, google_login
@@ -16,6 +17,7 @@ from helpers.database.models import Community, Global, ModelFabric
 from helpers.database.mongo import Database
 from helpers.decorators.turtlelimit import CAPTCHA_TTL, TurtleTime, turtlelimiter
 from helpers.functions import get_ip
+from helpers.identity import email_filter, find_users_by_email
 from helpers.imageTools import ImageTools
 from helpers.processors.cache import CacheProcessor
 from helpers.processors.device import DeviceProcessor
@@ -30,12 +32,7 @@ logregin.route_class = CachableRoute
 
 
 def _password_ok(secret) -> bool:
-    """The same rule the password-recovery flows enforce.
-
-    The client sends passwords as "0 <password>"; the password after the
-    prefix must be 8..128 printable characters. Without this check an empty
-    password ("0 ") is accepted.
-    """
+    """Client sends "0 <password>"; require 8..128 printable chars."""
     if not isinstance(secret, str) or not secret.startswith("0 "):
         return False
     password = secret[2:]
@@ -47,14 +44,7 @@ def _password_ok(secret) -> bool:
 
 
 def _make_secret31(uid: str, ip: str, password_hash: str, issued_at: int) -> str:
-    """The legacy "31" silent-login secret.
-
-    The password hash is encrypted together with the account id and the issue
-    time. The old format kept the uid in cleartext next to an encrypted hash, so
-    the uid could be swapped for another account with the same password. Keeping
-    the uid inside the encrypted part means the token belongs to exactly one
-    account.
-    """
+    """Legacy "31" token: uid, hash and issue time encrypted together."""
     payload = dumps({"i": uid, "h": password_hash, "t": issued_at})
     return (
         f"31 {uid} {ip} {Ferret.encrypt(payload).decode()} {issued_at} {31 * issued_at}"
@@ -62,7 +52,7 @@ def _make_secret31(uid: str, ip: str, password_hash: str, issued_at: int) -> str
 
 
 def _nickname_ok(value) -> bool:
-    """Nickname length is capped at 64 on the profile page too."""
+    """Nickname must be 1..64 chars after trimming."""
     return isinstance(value, str) and 1 <= len(value.strip()) <= 64
 
 
@@ -139,9 +129,7 @@ async def changePassword(request: Request):
 
     db = await Database().init()
     codes = db.get(table="VerificationCodes")
-    # The code is only read here; it is marked used after the password really
-    # changed, so a wrong code does not burn a valid one.
-    # The address is matched without regard to case, like everywhere else.
+    # mark the code used only after success; e-mail match ignores case
     email_query = {"$regex": "^" + re.escape(email) + "$", "$options": "i"}
     codes_row = await codes.find_one(
         {"deviceId": deviceId, "email": email_query, "used": {"$ne": True}}
@@ -166,8 +154,7 @@ async def changePassword(request: Request):
         return Errors.InvalidVerificationCode(timestamp() - t1, lang=request.state.lang)
 
     table = db.get(table="Users")
-    # Registration and login look the address up without regard to case, so
-    # the lookup here has to do the same.
+    # match the address case-insensitively like registration/login
     row = await table.find_one({"email": email_query})
     if row is None:
         db.close()
@@ -220,8 +207,7 @@ async def requestCode(request: Request):
     if not await EmailProcessor.Validate(reciever):
         return Errors.InvalidEmail(timestamp() - t1, lang=request.state.lang)
 
-    # hex, not base64: this value is sent as Turnstile's cdata, which only
-    # accepts alphanumerics, "_" and "-" (base64 adds "=")
+    # hex (not base64): Turnstile cdata allows only alnum, "_" and "-"
     inspector = Aether.encode_hex("email:" + reciever)
     turtle = await CacheProcessor.Get(inspector, prefix="turtlelimiter:")
     if turtle is None:
@@ -256,8 +242,7 @@ async def requestCode(request: Request):
     table = db.get(table="VerificationCodes")
     email = reciever.strip().lower()
     now = int(timestamp())
-    # A code belongs to exactly one (device, e-mail) pair. Looking it up by
-    # device OR e-mail let a code issued for one address be re-sent to another.
+    # code is tied to a (device, e-mail) pair; don't look up by one alone
     row = await table.find_one({"deviceId": data["deviceID"], "email": email})
     if row is not None and now - int(row.get("timestamp", 0)) <= 60:
         db.close()
@@ -265,7 +250,7 @@ async def requestCode(request: Request):
             timestamp() - t1, lang=request.state.lang
         )
 
-    # Always mint a new code: a repeated request must never replay the old one.
+    # always mint a new code; never replay the old one
     uniqueCode = Blake(
         data=data["deviceID"],
         key=Config.PASSWORD_SALT,
@@ -371,7 +356,7 @@ async def check_code(request: Request):
         db.close()
         return Errors.UnverifiedEmail(timestamp() - t1, lang=request.state.lang)
 
-    # Codes expire and allow a limited number of guesses.
+    # codes expire and allow a limited number of guesses
     now = ceil(timestamp())
     if now - int(row.get("timestamp", 0)) > 900 or int(row.get("attempts", 0)) >= 5:
         db.close()
@@ -412,13 +397,9 @@ async def confirmOtp(request: Request):
         if row is None or row.get("otpSecret") is None:
             return Errors.DataNotExist(lang=request.state.lang)
 
-        # creating one:
-        # pyotp.random_base32()
         totp = TOTP(row["otpSecret"])
         if not totp.verify(str(code)):
             return Errors.InvalidVerificationCode(lang=request.state.lang)
-
-        # logic to let log in
 
         return Base.Answer()
     elif otp_type == 2:
@@ -433,7 +414,7 @@ async def register(request: Request):
     t1 = timestamp()
 
     try:
-        email = data.get("email") or data.get("identity")
+        email = EmailProcessor.Normalize(data.get("email") or data.get("identity"))
         if (
             (not DeviceProcessor.Validate(data["deviceID"]))
             or (data["deviceID"] != request.headers["NDCDEVICEID"])
@@ -444,9 +425,10 @@ async def register(request: Request):
             raise Exception()
 
         if data.get("validationContext"):
+            context = data["validationContext"]
             if (
-                email != data["validationContext"]["identity"]
-                or data["validationContext"]["type"] != 1
+                email != EmailProcessor.Normalize(context.get("identity"))
+                or context["type"] != 1
             ):
                 raise Exception()
     except Exception as e:
@@ -458,12 +440,11 @@ async def register(request: Request):
     codes = db.get(table="VerificationCodes")
     email_verified = not Config.ENABLE_EMAIL
     if Config.ENABLE_EMAIL:
-        # The code is only looked at here; it is removed after the account exists, so a failed
-        # attempt no longer burns it (the second tap used to answer 246 = "account deleted").
+        # code checked here, removed after account creation so retries work
         codes_row = await codes.find_one(
             {
                 "deviceId": data["deviceID"],
-                "email": email.strip().lower(),
+                "email": email,
                 "used": {"$ne": True},
             }
         )
@@ -485,15 +466,11 @@ async def register(request: Request):
                 )
             email_verified = True
         else:
-            # "Skip" on the verification screen: the account is created with the e-mail
-            # marked unverified (it can be verified later); a code verified earlier still counts.
+            # "Skip": create unverified account; earlier verified code counts
             email_verified = bool(codes_row and codes_row.get("codeVerified"))
 
     users = db.get(table="Users")
-    row = await users.find_one(
-        {"email": {"$regex": "^" + re.escape(email) + "$", "$options": "i"}}, {"_id": 1}
-    )
-    if row is not None:
+    if await find_users_by_email(users, email):
         db.close()
         return Errors.EmailWasTaken(timestamp() - t1, lang=request.state.lang)
 
@@ -513,7 +490,14 @@ async def register(request: Request):
         aminoId=await amino_ids.for_nickname(users, data["nickname"]),
     )
     user["emailVerified"] = email_verified
-    await users.insert_one(user)
+    user["emailKey"] = EmailProcessor.Canonical(email)
+    try:
+        await users.insert_one(user)
+    except DuplicateKeyError:
+        if await find_users_by_email(users, email):
+            db.close()
+            return Errors.EmailWasTaken(timestamp() - t1, lang=request.state.lang)
+        raise
     row1 = await users.find_one({"id": uid})
     table = db.get(database="x0", table="Users")
     await table.insert_one(
@@ -556,8 +540,7 @@ async def register_check(request: Request):
 
             db = await Database().init()
             gl_users = db.get(table="Users")
-            row = await gl_users.find_one({"email": email})
-            if row is not None:
+            if await find_users_by_email(gl_users, email):
                 return Errors.EmailWasTaken(timestamp() - t1, lang=request.state.lang)
         elif "secret" in data:
             if data["secret"][:2] != "0 ":
@@ -571,7 +554,7 @@ async def register_check(request: Request):
 
 
 async def _google_login(request: Request, data: dict, t1: float):
-    """secret "30 <Google ID token>": log in, link by verified e-mail, or create the account."""
+    """Login, link by verified e-mail, or create an account with a Google token."""
     claims = await google_login.verify(data["secret"])
     if claims is None:
         return Errors.InvalidLogin(timestamp() - t1, lang=request.state.lang)
@@ -631,7 +614,7 @@ async def login(request: Request):
         row = await table.find_one(
             {
                 "passwordHash": passwordHash,
-                "email": {"$regex": f"^{re.escape(data['email'])}$", "$options": "i"},
+                **email_filter(data["email"]),
             }
         )
 
@@ -678,7 +661,7 @@ async def login(request: Request):
         data = Ferret.decrypt(junk.encode() if isinstance(junk, str) else junk)
         if isinstance(
             data, (bytes, str)
-        ):  # Ferret gives back the JSON text (used by ACM link login keychains)
+        ):  # Ferret returns JSON text (ACM link login keychains)
             import json as _json
 
             data = _json.loads(data)
@@ -712,9 +695,7 @@ async def login(request: Request):
             },
             spent_time=timestamp() - t1,
         )
-    # [DEPRECATED]
-    # when password reset will be known as well working it will be wiped
-    # for now its just a compatibility thing
+    # [DEPRECATED] Legacy 31 tokens, kept for compatibility
     elif prefix == "31":
         try:
             if len(secretSplitted) != 6:
@@ -730,9 +711,7 @@ async def login(request: Request):
                 spent_time=timestamp() - t1, lang=request.state.lang
             )
 
-        # New tokens carry {uid, hash, issuedAt} inside the encrypted part.
-        # A token minted before this change carries only the password hash and
-        # has to be read from the cleartext fields.
+        # new tokens embed {uid, hash, issuedAt}; old ones store just the hash
         try:
             token = loads(raw)
             if not isinstance(token, dict):
@@ -744,8 +723,7 @@ async def login(request: Request):
         token_hash = token.get("h")
         token_time = token.get("t")
 
-        # The uid inside the encrypted part must match the cleartext one,
-        # otherwise the token could be pointed at another account.
+        # encrypted uid must match cleartext one to prevent account swap
         if (
             not isinstance(token_uid, str)
             or token_uid != secretSplitted[1]
@@ -787,8 +765,7 @@ async def login(request: Request):
                 "auid": row["id"],
                 "account": User.OwnSensetiveProfile(row),
                 "userProfile": User.OwnNonSensetiveProfile(additionalRow | row),
-                # Hand back a freshly minted token so an active client migrates
-                # to the bound format and never hits the age limit.
+                # mint a fresh token so clients migrate to the bound format
                 "secret": _make_secret31(row["id"], ip, row["passwordHash"], tmstmp),
                 "sid": await SessionProcessor.Make(
                     row["id"], ip, data.get("clientType", 100)
@@ -803,7 +780,7 @@ async def login(request: Request):
 
 
 async def _password_owner(request: Request, data: dict, db):
-    """Users row of the session when data["secret"] is its password, else None."""
+    """Session user row if data["secret"] is its password, else None."""
     uid = request.state.session.get("uid")
     secret = data.get("secret")
     if not uid or not isinstance(secret, str) or not secret.startswith("0 "):
@@ -889,7 +866,7 @@ async def logout(request: Request):
 
     uid = request.state.session.get("uid")
     await SessionProcessor.End(request.headers.get("NDCAUTH"))
-    # Unbind this account's push device(s) on the device that is logging out.
+    # unbind this account's push devices on the logging-out device
     try:
         await PushProcessor.RemoveDeviceForUser(uid, request.headers.get("NDCDEVICEID"))
     except Exception:
@@ -942,8 +919,7 @@ async def device(request: Request, ndcId: int = 0):
     return Base.Answer({"devOptions": None}, timestamp() - t1)
 
 
-# ================================================================== auth account existence / e-mail verification
-# (merged from the former gap_ios router)
+# auth account existence / e-mail verification
 
 _AUTH_UUID_RE = None
 
@@ -970,7 +946,7 @@ def _email_query(email):
 
 
 async def _code_ok(db, device_id, email, code):
-    """Same rule as /auth/check-security-validation: the code mailed to this email for this device."""
+    """The code mailed to this email for this device is valid."""
     if not Config.ENABLE_EMAIL:
         return True
     if not device_id or not code:
@@ -983,7 +959,7 @@ async def _code_ok(db, device_id, email, code):
 
 @logregin.post("/g/s/auth/account_exist_check")
 async def account_exist_check(request: Request):
-    """'Login with Email or Create a New Account': 0 when the account exists, 216 (AccountNotExist) otherwise."""
+    """0 if the account exists, 216 (AccountNotExist) otherwise."""
     t1 = timestamp()
     data = await _auth_body(request)
     email = data.get("email") or (
@@ -1005,7 +981,7 @@ async def account_exist_check(request: Request):
 
 @logregin.post("/g/s/auth/activate-email")
 async def activate_email(request: Request):
-    """Verify the e-mail of a signed-in account (accounts made with 'skip verification')."""
+    """Verify e-mail for an account created with 'skip verification'."""
     t1 = timestamp()
     uid = _auth_uid(request)
     if not uid:
@@ -1087,13 +1063,12 @@ async def update_email(request: Request):
         db.close()
 
 
-# ================================================================== account deletion restore, device diagnostics
-# and community-scoped dev options (merged from gap_misc / gap_acm)
+# account restore, device diagnostics, dev options
 
 
 @logregin.post("/g/s/account/delete-request/cancel")
 async def cancel_delete_request(request: Request):
-    """Restore screen: the password proves the owner; any pending deletion mark is removed."""
+    """Restore screen: password proves ownership; clears deletion mark."""
     t1 = timestamp()
     data = await _auth_body(request)
     secret = data.get("secret")
@@ -1136,7 +1111,7 @@ async def cancel_delete_request(request: Request):
 @logregin.post("/g/s/device/log")
 @logregin.post("/x{ndcId}/s/device/log")
 async def device_log(request: Request, ndcId: int = 0):
-    """Client diagnostics upload (up to 1 MB of text). Accepted and dropped: nothing is stored."""
+    """Client diagnostics upload; accepted and dropped, nothing stored."""
     t1 = timestamp()
     await request.body()
     return Base.Answer(spent_time=timestamp() - t1)

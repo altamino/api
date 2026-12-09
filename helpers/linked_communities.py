@@ -1,8 +1,4 @@
-"""Linked communities on the global profile (the app's "Linked Communities" row and its editor).
-
-The member picks which of their joined communities show on their global profile, in their own order
-(global Users.linkedCommunities = [ndcId, ...]). Leaving a community drops it from the list on read.
-"""
+"""Linked communities on the global profile/editor; Users.linkedCommunities = [ndcId, ...], dropped on leave."""
 
 from objects.communities import Communities
 

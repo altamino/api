@@ -2,7 +2,6 @@ from base64 import b64decode, b64encode
 from binascii import Error as Base64Error
 from hashlib import sha1
 from hmac import compare_digest, new
-from typing import Union
 
 from orjson import dumps
 
@@ -10,10 +9,7 @@ from .acm_transport_keys import SIGNATURE_KEYS
 
 
 class SignatureProcessor:
-    """
-    Processor that validates signatures (ndc-msg-sig).
-    Made because there was a bunch of signatures.
-    """
+    """Validates ndc-msg-sig signatures."""
 
     sig_keys = {
         b"\x19": b"\xdf\xa5\xed\x19-\xdan\x88\xa1/\xe1!0\xdcb\x06\xb1%\x1eD",
@@ -24,11 +20,8 @@ class SignatureProcessor:
     }
 
     @staticmethod
-    def Validate(signature: str, data: Union[str, bytes, dict]):
-        """
-        True - signature is valid
-        False - signature is NOT valid
-        """
+    def Validate(signature: str, data: str | bytes | dict):
+        """True if signature is valid."""
 
         signature = signature.strip()
         sig_keys = SignatureProcessor.sig_keys | SIGNATURE_KEYS

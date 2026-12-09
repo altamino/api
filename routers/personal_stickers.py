@@ -71,7 +71,7 @@ async def personal_star():
 
 
 async def sync_personal(db, uid: str | None, lang: str = "en") -> None:
-    """Amino+ members: personal collection exists and is active. Others: tab hidden."""
+    """Amino+ members get an active personal collection; others hide the tab."""
     if not uid:
         return
     user = await db.get(table="Users").find_one({"id": uid}, {"isPaidSubscriber": 1})
@@ -218,7 +218,7 @@ async def save_as(request: Request, ndcId: int = 0):
 @personal_stickers.post("/x{ndcId}/s/sticker-collection/{collectionId}/stickers")
 @validauth_required
 async def add_sticker(request: Request, collectionId: str, ndcId: int = 0):
-    """StickerHelper.createSticker: an uploaded image added to one of the reader's own packs."""
+    """Add an uploaded image to one of the reader's own packs."""
     t1 = timestamp()
     uid = request.state.session["uid"]
     try:
@@ -344,7 +344,7 @@ async def delete_stickers(request: Request, collectionId: str, ndcId: int = 0):
 async def resolve_chat_sticker(
     db, ndcId: int, uid: str, sticker_id: str
 ) -> dict | None:
-    """A custom sticker the sender may use: own pack, an owned pack, or this community's shared pack."""
+    """A sticker the sender may use: own, owned, or shared community pack."""
     collection = await db.get(table="StickerCollections").find_one(
         {"stickerList.stickerId": sticker_id, "status": 0}
     )

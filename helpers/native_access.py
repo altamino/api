@@ -2,6 +2,7 @@
 
 import asyncio
 from uuid import UUID
+
 from helpers.database.mongo import Database
 
 
@@ -122,7 +123,7 @@ class NativeAccess:
         )
 
     async def visible_targets(self, targets, ndc):
-        """Fresh batched membership and privacy checks, never cached across snapshots."""
+        """Fresh batched membership/privacy checks; never cached."""
         if (
             not isinstance(ndc, int)
             or isinstance(ndc, bool)
@@ -182,11 +183,7 @@ class NativeAccess:
         return result
 
     async def foreground(self, uid, ndc):
-        """A transport heartbeat is not proof that this community is foreground."""
-        from helpers.database.redis import get as get_redis
+        """A heartbeat isn't proof this community is foreground."""
+        from helpers.presence_index import foreground
 
-        redis = get_redis()
-        async for key in redis.scan_iter(match=f"x{ndc}:presence:{uid}:*", count=2048):
-            if await redis.get(key) in ("1", b"1"):
-                return True
-        return False
+        return await foreground(ndc, uid)

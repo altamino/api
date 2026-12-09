@@ -1,15 +1,14 @@
 """Administrative Amino+ is independent of paid subscription state."""
 
-from datetime import datetime, timezone, timedelta
 import logging
-from uuid import uuid4
+from datetime import UTC, datetime, timedelta
 
 log = logging.getLogger(__name__)
 PAID_SOURCES = ("google", "google_expired", "coins", "coins_expired")
 
 
 def now():
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 def iso(v):
@@ -18,7 +17,7 @@ def iso(v):
 
 def dt(v):
     if isinstance(v, datetime):
-        return v.astimezone(timezone.utc).replace(tzinfo=None) if v.tzinfo else v
+        return v.astimezone(UTC).replace(tzinfo=None) if v.tzinfo else v
     return None
 
 
@@ -88,7 +87,7 @@ def literal(value):
 
 
 def migrate_expr():
-    # Preserve older manual memberships before a paid purchase overwrites the old plan.
+    # keep older manual memberships before a paid purchase overwrites them
     return {
         "$cond": [
             {"$eq": [{"$type": "$adminPlus"}, "missing"]},

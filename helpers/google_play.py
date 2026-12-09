@@ -1,16 +1,10 @@
-"""Google Play purchases, checked server-side with the Android Publisher API.
-
-The phone only hands over the purchase token; coins and Amino+ are granted from what Google answers
-for that token, never from what the client says. Credentials: a service account JSON (linked to the
-Play Console with "View financial data / manage orders") at GOOGLE_PLAY_SERVICE_ACCOUNT_FILE.
-Without that file every Play purchase is refused and nothing is granted.
-"""
+"""Google Play purchases verified server-side via the Android Publisher API; grants come from Google, never the client."""
 
 import json
 import logging
 import os
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime
 
 import httpx
 
@@ -23,7 +17,7 @@ KEY_FILE = os.environ.get(
 API = "https://androidpublisher.googleapis.com/androidpublisher/v3/applications"
 SCOPE = "https://www.googleapis.com/auth/androidpublisher"
 
-# Coin packs (one-time products) and Amino+ plans (one subscription product per length).
+# coin packs (one-time) and Amino+ plans (one subscription per length)
 COIN_PACKS = [
     {"sku": "altamino.coins.100", "coins": 100},
     {"sku": "altamino.coins.300", "coins": 300},
@@ -138,7 +132,7 @@ def parse_time(value) -> datetime | None:
     try:
         return (
             datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-            .astimezone(timezone.utc)
+            .astimezone(UTC)
             .replace(tzinfo=None)
         )
     except ValueError:
@@ -153,7 +147,7 @@ ACTIVE_STATES = (
 
 
 def subscription_summary(sub: dict) -> dict:
-    """What we keep from a subscriptionsv2 answer: state, product, expiry, auto-renew, owner tag."""
+    """Fields kept from a subscriptionsv2 answer."""
     items = sub.get("lineItems") or [{}]
     item = max(items, key=lambda i: i.get("expiryTime") or "")
     return {
@@ -176,7 +170,7 @@ async def refresh_plus(db, user: dict) -> dict:
 
     plan = user.get("aminoPlus") or {}
     expires = plan.get("expiresAt")
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    now = datetime.now(UTC).replace(tzinfo=None)
     if (
         plan.get("source") != "google"
         or not plan.get("purchaseToken")

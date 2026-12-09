@@ -1,4 +1,4 @@
-"""Name color / profile effect (global, effect per community) and the name colors leaders attach to titles."""
+"""Name colors/effects (global, effect per community) and title name colors."""
 
 from fastapi import APIRouter, Request
 
@@ -42,7 +42,7 @@ async def save_my_cosmetics(request: Request, ndcId: int = 0):
     try:
         uid = request.state.session["uid"]
         data = await _body(request)
-        data.pop("timestamp", None)  # every signed request from the app carries it
+        data.pop("timestamp", None)  # the app includes it in every signed request
         await cosmetics.save_personal(db, uid, data, ndcId)
         return Base.Answer(
             {"cosmetics": await cosmetics.state(db, uid, request.state.lang, ndcId)}
@@ -61,7 +61,7 @@ async def save_my_cosmetics(request: Request, ndcId: int = 0):
 @cosmetics_router.post("/x{ndcId}/s/cosmetics/effects/{effectId}/purchase")
 @validauth_required
 async def buy_effect(request: Request, effectId: str, ndcId: int = 0):
-    """Buys a store profile effect with coins (global wallet). Already owned = no charge."""
+    """Buy a store effect with coins; already owned costs nothing."""
     db = await Database().init()
     try:
         uid = request.state.session["uid"]
@@ -80,7 +80,7 @@ async def buy_effect(request: Request, effectId: str, ndcId: int = 0):
 @cosmetics_router.get("/x{ndcId}/s/title-name-color")
 @validauth_required
 async def title_name_colors(request: Request, ndcId: int):
-    """Name colors carried by titles in this community (any member can read; leaders see canManage)."""
+    """Title name colors; members read, leaders also see canManage."""
     db = await Database().init()
     try:
         uid = request.state.session["uid"]
@@ -101,7 +101,7 @@ async def title_name_colors(request: Request, ndcId: int):
 @cosmetics_router.post("/x{ndcId}/s/title-name-color")
 @validauth_required
 async def save_title_name_color(request: Request, ndcId: int):
-    """Leaders/agents (and global staff): {"title": "...", "nameStyle": {"colors": [...]}} or nameStyle null."""
+    """Leaders/agents set title style; nameStyle may be null."""
     db = await Database().init()
     try:
         uid = request.state.session["uid"]
@@ -142,7 +142,7 @@ async def my_note(request: Request, ndcId: int):
 @cosmetics_router.post("/x{ndcId}/s/profile-note")
 @validauth_required
 async def save_note(request: Request, ndcId: int):
-    """{"note": {"text": "...", "border": "gold" | "none"}} or {"note": null} to remove it."""
+    """Set {"note": {...}} or {"note": null} to remove."""
     db = await Database().init()
     try:
         data = await _body(request)

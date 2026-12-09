@@ -91,7 +91,7 @@ async def deliver(db, ndc_id, row, chat):
     from helpers.profile_badges import project_payload
 
     await project_payload(db, dto)
-    # Regular message event provides immediate insertion in existing original clients.
+    # regular message event lets original clients insert immediately
     await send_ws_message(
         {
             "t": 1000,
@@ -326,7 +326,7 @@ async def open_media(request: Request, identifier: str, ndcId: int = 0):
         )
         if not row:
             return answer(status=410, message="Media unavailable or already opened")
-        # Bounded bytes support original-APK in-memory MediaDataSource playback without disk/cache.
+        # bounded bytes enable in-memory playback without disk/cache
         return answer(
             {
                 "viewOnceId": identifier,

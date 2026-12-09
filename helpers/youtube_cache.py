@@ -1,9 +1,4 @@
-"""YouTube for DMs and screening rooms: videos are fetched by the ytdl worker (outside this server, YouTube blocks
-datacenter IPs) and cached in the media bucket, so every viewer streams the same mp4 from the media host.
-
-YoutubeCache (global db) = {videoId, status: pending|working|ready|failed, key, url, height, duration, size,
-uploadId, parts, requestedAt, workerAt, updatedAt, lastUsed, attempts, error}
-"""
+"""YouTube via the ytdl worker, cached in the media bucket for all viewers."""
 
 import asyncio
 import hashlib
@@ -18,11 +13,9 @@ from helpers.config import Config
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 WORKER_KEY_SHA256 = "3d827028e11aedbd5ba5746f7122be7be371c0529c117c9ef77b5de2e7947dad"
 PREFIX = "user-uploads/youtube/"
-STALE_WORK = (
-    15 * 60
-)  # a claimed job with no progress for this long goes back to the queue
-RETRY_FAILED = 10 * 60  # a failed video can be asked again after this
-KEEP_UNUSED = 14 * 24 * 3600  # cached files nobody watched for this long are removed
+STALE_WORK = 15 * 60  # stale claimed job returns to the queue
+RETRY_FAILED = 10 * 60  # retry a failed video after this
+KEEP_UNUSED = 14 * 24 * 3600  # unwatched cached files expire after this
 MAX_PART = 32 * 1024 * 1024
 MAX_PARTS = 40  # 40 x 32 MiB, far above a 90-minute 480p video
 MAX_ATTEMPTS = 3
@@ -104,7 +97,7 @@ async def request_video(db, video_id):
 async def claim(db):
     now = time.time()
     rows = table(db)
-    # jobs a worker took and abandoned go back to the queue (or fail after a few tries)
+    # reclaim abandoned jobs, or fail after a few tries
     await rows.update_many(
         {
             "status": "working",

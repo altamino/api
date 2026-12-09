@@ -37,8 +37,7 @@ class PushProcessor:
 
     @staticmethod
     async def Register(uid: str | None, data: dict) -> None:
-        # Registration requires a session: an anonymous caller must not be able to
-        # plant device tokens.
+        # require a session: anonymous callers must not plant device tokens
         if not uid:
             return
         token = data.get("deviceToken")
@@ -50,7 +49,7 @@ class PushProcessor:
             devices = db.get(table="Devices")
             existing = await devices.find_one({"deviceToken": token}, {"uid": 1})
             if existing and existing.get("uid") and existing["uid"] != uid:
-                # Never take over another account's device token.
+                # never take over another account's device token
                 return
             if not existing and (
                 await devices.count_documents({"uid": uid}) >= PushProcessor.MAX_DEVICES
@@ -170,8 +169,7 @@ class PushProcessor:
 
         db = await Database().init()
         try:
-            # Honour the push master switch, both global and per-community
-            # (absent = enabled). Without this, a muted account kept getting pushes.
+            # honour the push master switch globally and per-community
             disabled = {
                 r["id"]
                 async for r in db.get(table="Users").find(

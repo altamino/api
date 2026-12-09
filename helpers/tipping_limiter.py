@@ -1,8 +1,6 @@
 from helpers.database.redis import get as get_redis
 
-# One atomic step: check the 24h block, count the tip, and set the block on the
-# 10th tip. The old read/incr/delete sequence let a burst of parallel requests
-# through and reset the counter when the block fired.
+# atomic: check 24h block, count, set block on 10th tip (old sequence raced)
 _SCRIPT = """
 if redis.call('EXISTS', KEYS[2]) == 1 then
     return {1, 86400}
@@ -20,16 +18,13 @@ return {0, 0}
 
 
 async def check_and_increment_tipping_limit(uid: str) -> tuple[bool, int]:
-    """
-    Checks if a user is tipping-blocked, or if they reached 10 tips in 5 minutes.
-    Returns: (is_blocked: bool, ttl_remaining_seconds: int)
-    """
+    """Return (is_blocked, ttl_seconds); blocks at 10 tips in 5 minutes."""
     redis = get_redis()
     try:
         blocked, ttl = await redis.eval(
             _SCRIPT, 2, f"tipping_count:{uid}", f"tipping_blocked:{uid}"
         )
     except Exception:
-        # Never let the limiter itself block tipping if Redis misbehaves.
+        # don't let the limiter block tipping if Redis fails
         return False, 0
     return bool(int(blocked)), int(ttl)

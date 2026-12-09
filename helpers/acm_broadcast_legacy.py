@@ -1,12 +1,14 @@
 """One-use authenticated legacy ACM broadcast authorization."""
 
-import re
 import logging
-from helpers.processors.device import DeviceProcessor
+import re
 from hashlib import sha256
-from helpers.database.redis import get as redis
+
 from orjson import loads
 from redis.exceptions import RedisError
+
+from helpers.database.redis import get as redis
+from helpers.processors.device import DeviceProcessor
 
 TTL = 900
 log = logging.getLogger(__name__)
@@ -24,14 +26,13 @@ def grant_key(request, ndc):
         or not re.fullmatch(r"[0-9A-F]{82}", dev)
     ):
         return None
-    # The native Amino composer has the same string-body transport as ACM.
-    # Only devices accepted by the normal device validator can get a grant.
+    # native amino uses ACM's string-body transport; grant only valid devices
     try:
         if not DeviceProcessor.Validate(dev):
             return None
     except (ValueError, TypeError):
         return None
-    # Both the device and bearer session have already been validated by RequestProcessor.
+    # device and bearer session already checked by RequestProcessor
     if not session.get("uid") or h.get("AUID") != session["uid"]:
         return None
     return (

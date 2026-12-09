@@ -1,12 +1,6 @@
-"""Roleplay personas (one library per user, each usable everywhere or in one community, optional character wiki),
-usable in direct messages and in group chats with RPG mode on.
+"""Roleplay personas keep the real author uid; server writes trusted snapshots, discarding client altaminoPersona."""
 
-A message sent "as" a persona keeps the real author uid; the app only names a personaId and the
-server writes the trusted snapshot {personaId, name, icon}. Anything the client puts under
-altaminoPersona is discarded first, so a forged name or icon can never reach other members.
-"""
-
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from helpers.profile_badges import media_url
@@ -20,7 +14,7 @@ INACTIVE_STATUS = (5, 9, 10)
 
 
 def now_utc():
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def text(value, low, high, field, multiline=False):
@@ -33,7 +27,7 @@ def text(value, low, high, field, multiline=False):
 
 
 def clean(data):
-    # every signed request from the app also carries "timestamp"
+    # app also sends "timestamp" on signed requests
     if not isinstance(data, dict) or set(data) - {
         "name",
         "icon",
@@ -85,7 +79,7 @@ def public(persona):
 
 
 async def wiki_link(db, uid, value):
-    """{"ndcId": n, "itemId": id} of a live wiki in a community the author belongs to (title kept as a snapshot)."""
+    """Trusted {ndcId, itemId} of a live wiki the author can use (title kept as a snapshot)."""
     if value is None:
         return None
     if not isinstance(value, dict) or set(value) - {"ndcId", "itemId"}:
@@ -113,7 +107,7 @@ async def wiki_link(db, uid, value):
 
 
 def table(db):
-    # one library per user; ndcId 0 = usable in every community, otherwise only in that community
+    # ndcId 0 = usable in every community; otherwise only in that one
     return db.get(table="ChatPersonas")
 
 
@@ -135,7 +129,7 @@ def usable_in(ndc_id):
 
 
 async def mine(db, uid, ndc_id=0):
-    """ndc_id=0 lists the whole library (global profile); otherwise what can be used in that community."""
+    """ndc_id=0 lists the whole library; otherwise what is usable in that community."""
     query = dict({"uid": uid, "status": 0}, **usable_in(ndc_id))
     return [public(p) async for p in table(db).find(query).sort("createdAt", 1)]
 
@@ -193,7 +187,7 @@ async def delete(db, uid, persona_id, ndc_id=0):
     )
     if not persona:
         raise LookupError("persona")
-    # owners delete their own; community leaders only personas limited to their community
+    # owners delete their own; leaders only community-limited personas
     if persona["uid"] != uid and not (
         ndc_id
         and persona.get("ndcId") == ndc_id
@@ -218,19 +212,18 @@ async def set_rpg_mode(db, ndc_id, uid, chat_id, enabled):
     staff = [chat.get("hostId")] + list(chat.get("cohostsIds") or [])
     if uid not in staff and not await is_local_admin(db, ndc_id, uid):
         raise PermissionError("rpg")
-    # stored next to isViewMode; objects/chats.py exposes it as extensions.altaminoRpgMode
+    # stored next to isViewMode; exposed as altaminoRpgMode
     await chats.update_one({"id": chat_id}, {"$set": {RPG_KEY: enabled}})
     return enabled
 
 
 async def attach_persona(db, ndc_id, chat_info, uid, extensions):
-    """Called on send: replace any client-supplied persona with the trusted snapshot, or drop it.
-    Allowed in direct messages (chatType 0) and in group chats with RPG mode on."""
+    """On send, replace any client persona with the trusted snapshot (or drop it); DMs and RPG-mode groups only."""
     request = extensions.pop(PERSONA_KEY, None)
     if request is None:
         return extensions
     if chat_info.get("chatType") != 0 and chat_info.get(RPG_KEY) is not True:
-        return extensions  # group chat without RPG mode: send as the real profile
+        return extensions  # group chat without RPG mode: send as real profile
     persona_id = request.get("personaId") if isinstance(request, dict) else None
     if not isinstance(persona_id, str) or len(persona_id) > 64:
         return extensions

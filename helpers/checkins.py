@@ -1,8 +1,5 @@
 import base64
-from datetime import datetime, timedelta
-from datetime import timezone as _tz
-
-from fastapi import Request
+from datetime import UTC, datetime, timedelta
 
 from helpers.database.redis import get as get_redis
 
@@ -20,36 +17,15 @@ REPAIR_WINDOW_SIZE = 7
 REPAIR_METHOD_COIN = 1
 REPAIR_METHOD_AMINOPLUS = 2
 
-# Valid range of real UTC offsets in minutes.
-MIN_TZ = -720
-MAX_TZ = 840
-# Hard cap on how many days a history window may cover (DoS guard).
+# hard cap on how many days a history window may cover (DoS guard)
 MAX_HISTORY_DAYS = 400
-# Hard cap on how far back a broken-streak count walks (DoS guard).
+# hard cap on how far back a broken-streak count walks (DoS guard)
 MAX_STREAK_SCAN_DAYS = 366
 
 
-def clamp_tz(value) -> int:
-    """Client timezone offset in minutes, restricted to real-world bounds."""
-    try:
-        value = int(value)
-    except (TypeError, ValueError):
-        return 0
-    return value if MIN_TZ <= value <= MAX_TZ else 0
-
-
 def server_today() -> datetime:
-    """Today by the server (UTC), midnight. The only day check-in logic uses.
-
-    The client's timezone must never decide which day a reward belongs to: that
-    is exactly what allowed claiming the same day over and over.
-    """
-    dt = datetime.now(_tz.utc)
-    return dt.replace(hour=0, minute=0, second=0, microsecond=0)
-
-
-def local_date(tz_minutes: int) -> datetime:
-    dt = datetime.now(_tz.utc) + timedelta(minutes=clamp_tz(tz_minutes))
+    """Server (UTC) midnight; the only day check-in logic uses."""
+    dt = datetime.now(UTC)
     return dt.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
@@ -64,27 +40,13 @@ def iso_to_unix(s) -> int:
         return int(s)
     dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=_tz.utc)
+        dt = dt.replace(tzinfo=UTC)
     return int(dt.timestamp())
-
-
-async def get_tz(request: Request) -> int:
-    tz = request.query_params.get("timezone")
-    if tz is not None:
-        try:
-            return clamp_tz(int(tz))
-        except ValueError:
-            return 0
-    try:
-        body = request.state.json_body
-        return clamp_tz(body.get("timezone", 0))
-    except Exception:
-        return 0
 
 
 def _joined_date(row: dict):
     u = iso_to_unix(row.get("createdTime"))
-    return datetime.fromtimestamp(u, _tz.utc).date() if u else None
+    return datetime.fromtimestamp(u, UTC).date() if u else None
 
 
 def compute_streak(history: dict, today: datetime) -> int:
@@ -124,7 +86,7 @@ def build_history_b64(history, start_dt, stop_dt) -> str:
     num_days = (stop_dt.date() - start_dt.date()).days + 1
     if num_days <= 0:
         return ""
-    # Never build an unbounded bitmap, even if a caller passes a huge range.
+    # cap bitmap size even if a caller passes a huge range
     num_days = min(num_days, MAX_HISTORY_DAYS)
     byte_arr = bytearray((num_days + 7) // 8)
     for i in range(num_days):
@@ -135,7 +97,7 @@ def build_history_b64(history, start_dt, stop_dt) -> str:
     return base64.b64encode(bytes(byte_arr)).decode()
 
 
-def build_checkin_history_obj(row: dict, tz: int, window_days: int = 30) -> dict:
+def build_checkin_history_obj(row: dict, window_days: int = 30) -> dict:
     today = server_today()
     start_dt = today - timedelta(days=window_days)
     history = row.get("checkInHistory", {}) or {}
@@ -155,10 +117,9 @@ def build_checkin_history_obj(row: dict, tz: int, window_days: int = 30) -> dict
 
 async def settle_user_active_coins(db, uid: str) -> float:
     redis = get_redis()
-    today = datetime.now(_tz.utc).strftime("%Y-%m-%d")
+    today = datetime.now(UTC).strftime("%Y-%m-%d")
 
-    # GETDEL in one atomic step: two concurrent settlements cannot both count a
-    # key. SCAN instead of KEYS so the server is not blocked.
+    # GETDEL prevents double-counting; SCAN avoids blocking the server
     getdel = (
         "local v=redis.call('GET',KEYS[1]); "
         "if v then redis.call('DEL',KEYS[1]) end; return v"
