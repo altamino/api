@@ -878,7 +878,7 @@ async def get_user_followers(
 @profile_methods.post("/g/s/user-profile/{uid}/member")
 @profile_methods.post("/x{ndcId}/s/user-profile/{uid}/member")
 @not_blocked("uid")
-@turtlelimiter(limit=20, period=TurtleTime.minute, tag="follow")
+@turtlelimiter(limit=60, period=TurtleTime.minute, tag="follow")
 async def follow_user(uid: str, request: Request, ndcId: int = 0):
     t1 = timestamp()
     if not request.state.session.get("validsession"):
@@ -928,7 +928,7 @@ async def follow_user(uid: str, request: Request, ndcId: int = 0):
 
 @profile_methods.delete("/g/s/user-profile/{uid}/member/{inited_uid}")
 @profile_methods.delete("/x{ndcId}/s/user-profile/{uid}/member/{inited_uid}")
-@turtlelimiter(limit=20, period=TurtleTime.minute, tag="follow")
+@turtlelimiter(limit=60, period=TurtleTime.minute, tag="follow")
 async def unfollow_user(uid: str, inited_uid: str, request: Request, ndcId: int = 0):
     t1 = timestamp()
     if not request.state.session.get("validsession"):

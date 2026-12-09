@@ -269,19 +269,21 @@ class User:
         membershipStatus: int | None = None,
     ):
         ndcId = int(ndcId)
+        who_follows = row.get("whoFollows") or []
+        following = row.get("following") or []
         followingStatus = 0
         if triggerUserId is None:
             followingStatus = 0
-        elif triggerUserId in row["whoFollows"] and triggerUserId in row["following"]:
+        elif triggerUserId in who_follows and triggerUserId in following:
             followingStatus = 3
-        elif triggerUserId in row["following"]:
+        elif triggerUserId in following:
             followingStatus = 2
-        elif triggerUserId in row["whoFollows"]:
+        elif triggerUserId in who_follows:
             followingStatus = 1
         else:
             followingStatus = 0
 
-        if row["id"] == triggerUserId:
+        if row.get("id") == triggerUserId:
             followingStatus = 0
 
         if membershipStatus is not None:
@@ -298,13 +300,13 @@ class User:
         return {
             "iconFrameId": iconFrame.get("frameId"),
             "avatarFrame": iconFrame or None,
-            "status": row["status"],
-            "uid": row["id"],
-            "modifiedTime": row["modifiedTime"],
-            "createdTime": row["createdTime"],
+            "status": row.get("status"),
+            "uid": row.get("id"),
+            "modifiedTime": row.get("modifiedTime"),
+            "createdTime": row.get("createdTime"),
             "role": row.get("role", 0),
             "aminoId": row.get("aminoId"),
-            "nickname": row["nickname"],
+            "nickname": row.get("nickname"),
             "tagList": row.get("tagList", []),
             "fanClubList": [],
             "influencerInfo": row.get("influencerInfo"),
@@ -319,9 +321,9 @@ class User:
             "mood": None if ndcId == 0 else row.get("mood"),
             "moodSticker": mood_sticker(row, ndcId),
             "content": ((row.get("description") or "").strip()),
-            "joinedCount": len(row["following"]),
+            "joinedCount": len(following),
             "followingStatus": followingStatus,
-            "membersCount": len(row["whoFollows"]),
+            "membersCount": len(who_follows),
             "storiesCount": 0,  # stories are not implemented
             "blogsCount": (0 if ndcId else 0),  # TODO: fill when communities exist
             "postsCount": (0 if ndcId else 0),  # TODO: fill when communities exist
@@ -330,8 +332,8 @@ class User:
                 "tagList": row.get("tagList", []),
                 "isMemberOfTeamAmino": row.get("isTeamMember", False),
                 "customTitles": row.get("titles", []),
-                "privilegeOfCommentOnUserProfile": row["allowanceWriteToWall"],
-                "privilegeOfChatInviteRequest": row["allowanceWriteToPM"],
+                "privilegeOfCommentOnUserProfile": row.get("allowanceWriteToWall"),
+                "privilegeOfChatInviteRequest": row.get("allowanceWriteToPM"),
                 "coverAnimation": "none",
                 "deviceInfo": {
                     "lastClientType": 100  # TODO: lastClientType is sent to random users

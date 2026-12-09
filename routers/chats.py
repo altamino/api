@@ -287,9 +287,23 @@ async def invite_av_chat(request: Request, chatId: str, target: str, ndcId: int 
             or target not in (chat.get("memberList") or [])
         ):
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+        # Send the inviter profile (not a bare uid): the client renders it in the
+        # incoming-call UI, and the websocket durable queue expects an object.
+        from helpers.community_access import profile as community_profile
+
+        inviter = await community_profile(db, ndcId, uid, uid) or {
+            "uid": uid,
+            "nickname": None,
+            "icon": None,
+        }
         try:
             await send_admin_ws(
-                {"ndcId": ndcId, "threadId": chatId, "inviter": uid, "threadType": 1},
+                {
+                    "ndcId": ndcId,
+                    "threadId": chatId,
+                    "inviter": inviter,
+                    "threadType": 1,
+                },
                 [target],
                 ApiBroadcastType.InviteChatPush,
             )
@@ -3353,7 +3367,7 @@ async def invite_to_chat(request: Request, chatId: str, ndcId: int = 0):
 
 @chats.post("/g/s/chat/thread/{chatId}/member/{userId}")
 @chats.post("/x{ndcId}/s/chat/thread/{chatId}/member/{userId}")
-@turtlelimiter(limit=1, period=TurtleTime.second, tag="jl-chat")
+@turtlelimiter(limit=2, period=TurtleTime.second, tag="jl-chat")
 @not_banned()
 async def join_chat(request: Request, chatId: str, userId: str, ndcId: int = 0):
     t1 = timestamp()
@@ -3439,7 +3453,7 @@ async def join_chat(request: Request, chatId: str, userId: str, ndcId: int = 0):
 
 @chats.delete("/g/s/chat/thread/{chatId}/member/{userId}")
 @chats.delete("/x{ndcId}/s/chat/thread/{chatId}/member/{userId}")
-@turtlelimiter(limit=1, period=TurtleTime.second, tag="jl-chat")
+@turtlelimiter(limit=2, period=TurtleTime.second, tag="jl-chat")
 @not_banned()
 async def leave_chat(
     request: Request,

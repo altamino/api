@@ -26,6 +26,7 @@ errors:
     BigMediaContent: "Le contenu média dépasse 5 Mo."
     NotEnoughCoins: "Vous n'avez pas assez de pièces pour cette transaction."
     AlreadyClaimed: "Désolé, vous ne pouvez plus faire de check-in."
+    RepairAlreadyUsed: "Vous avez déjà réparé votre série au cours des 30 derniers jours. Réessayez plus tard."
     LotteryPlayed: "Vous avez utilisé le nombre maximum de tirages chanceux."
     LotteryNotAvailable: "Désolé, le tirage chanceux n'est pas disponible. Faites d'abord un check-in."
     BigMessage: "Le message dépasse 2345 caractères."

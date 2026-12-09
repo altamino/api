@@ -247,7 +247,6 @@ async def _remove_comment_vote(
             }
         },
     )
-    return None
 
 
 async def _get_comment_voters(
@@ -533,7 +532,7 @@ async def _post_comment(
 @comments_router.post("/x{ndcId}/s/blog/{blogId}/comment/{cumId}")
 @comments_router.post("/x{ndcId}/s/item/{blogId}/comment")
 @comments_router.post("/x{ndcId}/s/item/{blogId}/comment/{cumId}")
-@turtlelimiter(limit=1, period=TurtleTime.second, tag="blog-comment")
+@turtlelimiter(limit=2, period=TurtleTime.second, tag="blog-comment")
 @strike_check
 @not_banned()
 async def post_blog_comment(
@@ -783,7 +782,7 @@ async def get_user_wall_comment_answers(
 @comments_router.post("/g/s/user-profile/{uid}/comment/{cumId}")
 @comments_router.post("/x{ndcId}/s/user-profile/{uid}/comment")
 @comments_router.post("/x{ndcId}/s/user-profile/{uid}/comment/{cumId}")
-@turtlelimiter(limit=1, period=TurtleTime.second, tag="profile-comment")
+@turtlelimiter(limit=2, period=TurtleTime.second, tag="profile-comment")
 @strike_check
 @not_banned()
 @not_blocked("uid")

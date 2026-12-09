@@ -1,14 +1,17 @@
 """Allow one photo-selection burst without relaxing normal text-message limits."""
 
 from functools import wraps
-from json import dumps
 from uuid import UUID
 
-from helpers.aquarium import Aether
 from helpers.chat_media_metadata import validate_extensions
 from helpers.config import Config
 from helpers.database.redis import get as get_redis
-from helpers.decorators.turtlelimit import CAPTCHA_TTL, TurtleTime, turtlelimiter
+from helpers.decorators.turtlelimit import (
+    CAPTCHA_TTL,
+    TurtleTime,
+    make_inspector,
+    turtlelimiter,
+)
 from helpers.processors.cache import CacheProcessor
 from objects import Errors
 
@@ -90,12 +93,10 @@ def chat_send_limiter(func):
             return await regular(*args, **kwargs)
         if await consume(session["uid"]):
             return await func(*args, **kwargs)
-        # hex (not base64): Turnstile cdata allows only alnum, "_", "-"
-        inspector = Aether.encode_hex(
-            dumps(
-                {"case": "send-message-media", "user": UUID(session["uid"]).hex},
-                ensure_ascii=False,
-            )
+        # short keyed digest: Turnstile cdata allows only alnum, "_", "-"
+        # and rejects values longer than 255 chars
+        inspector = make_inspector(
+            {"case": "send-message-media", "user": UUID(session["uid"]).hex}
         )
         await CacheProcessor.Make(
             inspector, value=1, prefix="turtlelimiter:", expiring_after=CAPTCHA_TTL

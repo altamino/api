@@ -683,7 +683,7 @@ async def _join_community_member(
 
 # community leave
 @communities.post("/x{ndcId}/s/community/leave")
-@turtlelimiter(limit=1, period=TurtleTime.second, tag="jl-community")
+@turtlelimiter(limit=2, period=TurtleTime.second, tag="jl-community")
 async def leave_community(request: Request, ndcId: int):
     t1 = timestamp()
     if not request.state.session["validsession"]:

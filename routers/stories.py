@@ -71,7 +71,7 @@ async def post_blog_or_story(request: Request, ndcId: int = 0):
     return await _post_story(request=request, ndcId=ndcId, data=data)
 
 
-@turtlelimiter(limit=1, period=TurtleTime.second, tag="post-blog")
+@turtlelimiter(limit=2, period=TurtleTime.second, tag="post-blog")
 @strike_check
 @not_banned()
 async def _post_story(request, ndcId, data):

@@ -11,11 +11,16 @@ from pymongo.errors import DuplicateKeyError
 from pyotp import TOTP
 
 from helpers import amino_ids, google_login
-from helpers.aquarium import Aether, Blake, Ferret
+from helpers.aquarium import Blake, Ferret
 from helpers.config import Config
 from helpers.database.models import Community, Global, ModelFabric
 from helpers.database.mongo import Database
-from helpers.decorators.turtlelimit import CAPTCHA_TTL, TurtleTime, turtlelimiter
+from helpers.decorators.turtlelimit import (
+    CAPTCHA_TTL,
+    TurtleTime,
+    make_inspector,
+    turtlelimiter,
+)
 from helpers.functions import get_ip
 from helpers.identity import email_filter, find_users_by_email
 from helpers.imageTools import ImageTools
@@ -207,8 +212,9 @@ async def requestCode(request: Request):
     if not await EmailProcessor.Validate(reciever):
         return Errors.InvalidEmail(timestamp() - t1, lang=request.state.lang)
 
-    # hex (not base64): Turnstile cdata allows only alnum, "_" and "-"
-    inspector = Aether.encode_hex("email:" + reciever)
+    # short keyed digest (not AES-hex): Turnstile cdata allows only alnum,
+    # "_" and "-" and rejects values longer than 255 chars
+    inspector = make_inspector("email:" + reciever)
     turtle = await CacheProcessor.Get(inspector, prefix="turtlelimiter:")
     if turtle is None:
         await CacheProcessor.Make(

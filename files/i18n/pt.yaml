@@ -1,3 +1,4 @@
 errors:
     UnsafeLink: "Você está tentando enviar um link inseguro. Verifique novamente o texto que deseja enviar."
     CrashText: "Este texto não é permitido."
+    RepairAlreadyUsed: "Você já reparou sua sequência nos últimos 30 dias. Tente novamente mais tarde."

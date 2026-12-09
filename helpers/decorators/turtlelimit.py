@@ -1,8 +1,8 @@
 from functools import wraps
+from hashlib import blake2s
 from json import dumps
 from uuid import UUID
 
-from helpers.aquarium import Aether
 from helpers.config import Config
 from helpers.database.redis import get as get_redis
 from helpers.functions import get_ip
@@ -20,6 +20,23 @@ class TurtleTime:
 CAPTCHA_TTL = TurtleTime.minute * 5
 
 
+def make_inspector(payload: str | dict) -> str:
+    """Short, keyed, deterministic id for a rate-limit case.
+
+    Turnstile rejects ``data-cdata`` longer than 255 characters, and the hex of
+    the AES ciphertext for an unauthenticated user (deviceId + IP) overflows
+    that. A keyed BLAKE2s digest is always 32 hex chars and cannot be forged
+    without AETHER_KEY.
+    """
+    data = (
+        dumps(payload, ensure_ascii=False)
+        if isinstance(payload, dict)
+        else str(payload)
+    )
+    key = (Config.AETHER_KEY or "").encode()[:64]
+    return blake2s(data.encode(), key=key, digest_size=16).hexdigest()
+
+
 # atomic fixed-window budget; repairs a legacy counter without a TTL
 _COUNTER_SCRIPT = """
 local v=tonumber(redis.call('GET',KEYS[1]))
@@ -31,14 +48,14 @@ if not v then
     redis.call('SET',KEYS[1],1,'EX',period)
     return 1
 end
-if v<=limit then
+if v<limit then
     redis.call('INCR',KEYS[1])
     if redis.call('TTL',KEYS[1])<0 then redis.call('EXPIRE',KEYS[1],period) end
     return 1
 end
 if challenge then
-    if v==limit+1 or redis.call('TTL',KEYS[1])<0 then
-        redis.call('SET',KEYS[1],limit+2,'EX',cooldown)
+    if v==limit or redis.call('TTL',KEYS[1])<0 then
+        redis.call('SET',KEYS[1],limit+1,'EX',cooldown)
     end
 elseif redis.call('TTL',KEYS[1])<0 then
     redis.call('EXPIRE',KEYS[1],period)
@@ -85,10 +102,10 @@ def turtlelimiter(
                 uid = request.state.session["uid"]
                 uid = UUID(uid).hex
 
-            # hex, not base64: Turnstile cdata allows only alnum, "_" and "-"
-            inspector = Aether.encode_hex(
-                dumps({"case": tag, "user": uid}, ensure_ascii=False)
-            )
+            # Short keyed digest: Turnstile cdata allows only alnum, "_" and "-"
+            # and rejects values longer than 255 chars, which the old AES-hex
+            # inspector overflowed for unauthenticated (deviceId + IP) users.
+            inspector = make_inspector({"case": tag, "user": uid})
             # reaction GETs get a separate read budget; writes keep the normal limit
             reading = (
                 reaction_reads
@@ -97,11 +114,8 @@ def turtlelimiter(
                 and request.state.session.get("uid")
             )
             if reading:
-                inspector = Aether.encode_hex(
-                    dumps(
-                        {"case": "message-reaction-read", "user": uid},
-                        ensure_ascii=False,
-                    )
+                inspector = make_inspector(
+                    {"case": "message-reaction-read", "user": uid}
                 )
             key = "turtlelimiter:" + inspector
             allowed = await _counter_script()(

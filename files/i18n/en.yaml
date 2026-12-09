@@ -26,6 +26,7 @@ errors:
     BigMediaContent: "Media content is larger, than 5MB."
     NotEnoughCoins: "You don't have enough coins for this transaction."
     AlreadyClaimed: "Sorry, you can't check in any more."
+    RepairAlreadyUsed: "You already repaired your streak in the last 30 days. Try again later."
     LotteryPlayed: "You have played the maximum number of lucky draws."
     LotteryNotAvailable: "Sorry, the lucky draw is not available. Please check in first."
     BigMessage: "Message content is larger, than 2345 symbols."

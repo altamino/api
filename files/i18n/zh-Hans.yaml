@@ -1,3 +1,4 @@
 errors:
     UnsafeLink: "您正在尝试发送不安全的链接。请重新检查您要发送的文本。"
     CrashText: "此文本禁止使用。"
+    RepairAlreadyUsed: "你在过去30天内已经修复过连续签到。请稍后再试。"

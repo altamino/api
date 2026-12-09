@@ -1026,7 +1026,7 @@ async def get_blog_voters(
 @blog_methods.post("/g/s/blog")
 @blog_methods.post("/x{ndcId}/s/blog")
 @blog_methods.post("/x{ndcId}/s/item")
-@turtlelimiter(limit=1, period=TurtleTime.second, tag="post-blog")
+@turtlelimiter(limit=2, period=TurtleTime.second, tag="post-blog")
 @strike_check
 @not_banned()
 async def post_blog(request: Request, ndcId: int = 0):

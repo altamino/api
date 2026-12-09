@@ -65,11 +65,11 @@ async def turnstile_validation(request: Request, why: str | None = None):
         )
         return TurtleAnswers.ERR("Captcha verification failed.")
 
-    cached = await CacheProcessor.Get(inspector, prefix="turtlelimiter:")
-    if cached is None:
-        logger.warning("turnstile: inspector %s has no cached case", inspector)
-        return TurtleAnswers.ERR("This inspector is not working on this case.")
-
+    # Turnstile already proved the token and that it was minted for this exact
+    # inspector (cdata), so the inspector is trustworthy. Clearing a case that
+    # is already gone (expired, or solved twice) must be a no-op, not an error;
+    # otherwise a slow or duplicate solve leaves the client stuck on the
+    # "captcha does not work" page until the cooldown expires.
     if why == "email":
         await CacheProcessor.Update(
             inspector, value="OK", prefix="turtlelimiter:", expiring_after=CAPTCHA_TTL

@@ -269,6 +269,15 @@ class Errors:
         )
 
     @staticmethod
+    def RepairAlreadyUsed(spent_time: float = 0, lang: str = "en"):
+        return Base.Answer(
+            api_status_code=2602,
+            html_status_code=403,
+            api_message=i18n.get("errors.RepairAlreadyUsed", lang=lang),
+            spent_time=spent_time,
+        )
+
+    @staticmethod
     def LotteryPlayed(spent_time: float = 0, lang: str = "en"):
         return Base.Answer(
             api_status_code=4400,
