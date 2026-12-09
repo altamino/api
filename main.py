@@ -12,6 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, ORJSONResponse, RedirectResponse
 from starlette.middleware.gzip import GZipMiddleware
+from starlette.responses import Response as _Resp
 
 from helpers.billing_audit import billing_audit_loop
 from helpers.billing_rtdn import rtdn_loop
@@ -254,6 +255,9 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(message)s",
 )
+# httpx logs every outbound FCM request at INFO; keep warnings and errors only
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("altamino")
 
 
@@ -303,16 +307,17 @@ async def acm_default_theme_pack(request, call_next):
     if "application/json" not in (response.headers.get("content-type") or ""):
         return response
     body = b"".join([chunk async for chunk in response.body_iterator])
-    try:
-        data = orjson.loads(body)
-        if _fill_theme_packs(data):
-            body = orjson.dumps(data, option=orjson.OPT_NON_STR_KEYS)
-    except Exception:
-        pass
+    # most community payloads carry no theme pack; skip parse+serialize for them
+    if b'"themePack"' in body:
+        try:
+            data = orjson.loads(body)
+            if _fill_theme_packs(data):
+                body = orjson.dumps(data, option=orjson.OPT_NON_STR_KEYS)
+        except Exception:
+            pass
     headers = {
         k: v for k, v in response.headers.items() if k.lower() != "content-length"
     }
-    from starlette.responses import Response as _Resp
 
     return _Resp(
         content=body,
@@ -426,7 +431,7 @@ app.include_router(permalink_preview)
 app.include_router(static_things)
 app.include_router(live_detail_router, prefix="/api/v1")
 
-app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=2)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],  # dont be like us, configure it, im lazy to do it rn

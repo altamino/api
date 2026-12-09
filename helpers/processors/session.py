@@ -21,6 +21,11 @@ class SessionProcessor:
         return session
 
     @staticmethod
+    def token(session: str | bytes) -> str:
+        """Session token without the 'sid=' prefix."""
+        return SessionProcessor._token(session)
+
+    @staticmethod
     async def Make(user_id: str, ip: str, client_type: int = 100) -> str:
         """Return a non-decodable random session key for headers."""
         # 48 random bytes base64; the old 2.2 KB token bloated headers and keys

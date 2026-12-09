@@ -8,6 +8,7 @@ from helpers.badge_response import project_response
 from helpers.functions import get_hashed_ip, make_hash
 from helpers.processors.cache import CacheProcessor
 from helpers.processors.request import RequestProcessor
+from helpers.processors.session import SessionProcessor
 from objects.errors import Errors
 
 
@@ -92,12 +93,24 @@ class CachableRoute(APIRoute):
             # cacheable requests read the response cache and IP flag in one trip
             hashed_ip = get_hashed_ip(request)
             cache_key = await self.make_key_for_cache(request) if cacheable else None
+            session_raw = None
+            session_checked = False
             if cacheable:
                 ip_info, cached = await CacheProcessor.GetMany(
                     ((hashed_ip, "ip:"), (cache_key, "creq:"))
                 )
             else:
-                ip_info, cached = await CacheProcessor.Get(hashed_ip, "ip:"), None
+                # one pipeline for the IP flag and the session (when present)
+                auth = request.headers.get("NDCAUTH")
+                pairs = [(hashed_ip, "ip:")]
+                if auth:
+                    pairs.append(
+                        (SessionProcessor.token(auth), SessionProcessor.PREFIX)
+                    )
+                    session_checked = True
+                values = await CacheProcessor.GetMany(pairs)
+                ip_info, cached = values[0], None
+                session_raw = values[1] if auth else None
             if ip_info:
                 await CacheProcessor.Make(hashed_ip, 5, "ip:", 300)
                 return Errors.IpFrozen()
@@ -124,7 +137,11 @@ class CachableRoute(APIRoute):
                         request.state.json_body = json_body
 
             if not cacheable:
-                valid, error = await RequestProcessor.Validate(request)
+                valid, error = await RequestProcessor.Validate(
+                    request,
+                    session_checked=session_checked,
+                    session_raw=session_raw,
+                )
                 if not valid:
                     return error
                 response = await original_route_handler(request)

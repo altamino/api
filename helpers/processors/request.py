@@ -51,7 +51,9 @@ class RequestProcessor:
         return abs(ceil(time()) - ceil(timestamp / 1000)) <= 300
 
     @staticmethod
-    async def Validate(request: Request) -> list[bool | ORJSONResponse | None]:
+    async def Validate(
+        request: Request, *, session_checked: bool = False, session_raw=None
+    ) -> list[bool | ORJSONResponse | None]:
         """Validate a request; returns [True, None] or [False, error]."""
 
         headers = request.headers
@@ -86,7 +88,14 @@ class RequestProcessor:
         if not DeviceProcessor.Validate(headers.get("NDCDEVICEID", "")):
             return [False, Errors.UnsupportedClient()]
 
-        possible_session = await SessionProcessor.Get(headers.get("NDCAUTH"))
+        if session_checked:
+            # the caller already fetched the session in its IP pipeline
+            try:
+                possible_session = loads(session_raw) if session_raw else None
+            except (ValueError, TypeError):
+                possible_session = None
+        else:
+            possible_session = await SessionProcessor.Get(headers.get("NDCAUTH"))
         if possible_session:
             auid = headers.get("AUID")
             if not auid or auid != possible_session["uid"]:

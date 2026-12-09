@@ -2,11 +2,14 @@
 
 import json
 import logging
+import re
 
 import orjson
 
 from helpers.database.mongo import Database
+from helpers.presence import project_presence
 from helpers.profile_badges import project_payload
+from helpers.profile_projection import ProfileProjection
 
 log = logging.getLogger(__name__)
 
@@ -72,8 +75,6 @@ async def project_response(
     response, lang="en", path=None, viewer_uid=None, user_agent=None
 ):
     # /api/v1/x{ndcId}/... -> the community whose cosmetic roles apply
-    import re
-
     match = re.match(r"^/api/v1/x(\d+)/", path or "")
     ndc_id = int(match.group(1)) if match else None
     body = getattr(response, "body", None)
@@ -88,14 +89,12 @@ async def project_response(
         return response
     db = await Database().init()
     try:
-        from helpers.profile_projection import ProfileProjection
-
         projection = await ProfileProjection(db, payload, ndc_id or 0).load()
+        if not projection.nodes:
+            return response
         await project_payload(db, payload, lang, ndc_id=ndc_id, projection=projection)
         if not _is_altteam(user_agent, path):
             neutral_projected_roles(payload, projection)
-        from helpers.presence import project_presence
-
         await project_presence(
             db, payload, viewer_uid, ndc_id or 0, projection=projection
         )

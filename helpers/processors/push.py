@@ -3,7 +3,7 @@ from json import load
 
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2.service_account import Credentials
-from httpx import AsyncClient
+from httpx import AsyncClient, Limits
 
 from helpers.config import Config
 from helpers.database.models import Global, ModelFabric
@@ -26,6 +26,19 @@ def load_service_account():
 
 ACCOUNT = load_service_account()
 AUTH_SCOPES = ["https://www.googleapis.com/auth/firebase.messaging"]
+
+_http: AsyncClient | None = None
+
+
+def _http_client() -> AsyncClient:
+    """Reuse one FCM connection pool per worker instead of a TLS handshake per batch."""
+    global _http
+    if _http is None or _http.is_closed:
+        _http = AsyncClient(
+            timeout=10,
+            limits=Limits(max_connections=32, max_keepalive_connections=16),
+        )
+    return _http
 
 
 class PushProcessor:
@@ -203,15 +216,13 @@ class PushProcessor:
         if accessToken is None:
             return 0
 
-        async with AsyncClient(timeout=10) as client:
-            results = await gather(
-                *[
-                    PushProcessor.Send(
-                        client, accessToken, device["deviceToken"], message
-                    )
-                    for device in devices
-                ],
-                return_exceptions=True,
-            )
+        client = _http_client()
+        results = await gather(
+            *[
+                PushProcessor.Send(client, accessToken, device["deviceToken"], message)
+                for device in devices
+            ],
+            return_exceptions=True,
+        )
 
         return sum(result is True for result in results)

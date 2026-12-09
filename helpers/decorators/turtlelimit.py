@@ -6,7 +6,6 @@ from helpers.aquarium import Aether
 from helpers.config import Config
 from helpers.database.redis import get as get_redis
 from helpers.functions import get_ip
-from helpers.processors.cache import CacheProcessor
 from objects import Errors
 
 
@@ -46,6 +45,15 @@ elseif redis.call('TTL',KEYS[1])<0 then
 end
 return 0
 """
+
+_counter = None
+
+
+def _counter_script():
+    global _counter
+    if _counter is None:
+        _counter = get_redis().register_script(_COUNTER_SCRIPT)
+    return _counter
 
 
 def turtlelimiter(
@@ -96,14 +104,14 @@ def turtlelimiter(
                     )
                 )
             key = "turtlelimiter:" + inspector
-            allowed = await get_redis().eval(
-                _COUNTER_SCRIPT,
-                1,
-                key,
-                period,
-                120 if reading else limit,
-                cooldown,
-                0 if reading else 1,
+            allowed = await _counter_script()(
+                keys=[key],
+                args=[
+                    period,
+                    120 if reading else limit,
+                    cooldown,
+                    0 if reading else 1,
+                ],
             )
             if allowed:
                 return await func(*args, **kwargs)
