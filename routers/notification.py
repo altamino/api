@@ -192,7 +192,9 @@ async def get_notices(
             kind = row.get("noticeType", row.get("type", 0))
             items.append(
                 {
-                    "notificationId": row.get("notificationId"),
+                    # iOS reads the notice id from notificationId and sends it to
+                    # notice/{id}/accept; role invites only have "id"
+                    "notificationId": row.get("notificationId") or row.get("id"),
                     "noticeId": row.get("id"),
                     "ndcId": ndcId,
                     "type": kind,
