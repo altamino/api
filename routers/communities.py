@@ -4156,6 +4156,13 @@ async def message_templates(request: Request, ndcId: int):
 # native role invites; only server-created notices grant roles
 ROLE_INVITE_KIND = "acm-role-invitation-v1"
 ROLE_INVITE_TYPES = {"leader": 1, "curator": 2}
+# global staff take community roles only by accepting an invite and
+# local admins can't strip them; service accounts never take them
+INVITABLE_STAFF = (
+    UserRole.AltAminoMod,
+    UserRole.AltAminoAdmin,
+    UserRole.AltAminoStaff,
+)
 
 
 async def _role_actor(db, ndcId, actor, notice_type):
@@ -4169,19 +4176,17 @@ async def _role_actor(db, ndcId, actor, notice_type):
     return source
 
 
-async def _role_target(db, ndcId, uid):
-    from objects.types import UserRole
-
+async def _role_target(db, ndcId, uid, invite=False):
+    """Member row that can take (invite=True) or lose a local role, else None."""
     if not await is_member(db, ndcId, uid):
         return None
     account = await db.get(table="Users").find_one(
         {"id": uid}, {"status": 1, "role": 1}
     )
-    if (
-        not account
-        or account.get("status", 0) in (5, 9, 10, 11)
-        or UserRole.is_global_staff(account.get("role", 0))
-    ):
+    if not account or account.get("status", 0) in (5, 9, 10, 11):
+        return None
+    role = account.get("role", 0)
+    if UserRole.is_global_staff(role) and not (invite and role in INVITABLE_STAFF):
         return None
     return await db.get(f"x{ndcId}", "Users").find_one(
         {"id": uid, "status": {"$nin": [5, 9, 10, 11]}, "banned": {"$ne": True}}
@@ -4218,7 +4223,7 @@ async def acm_invite_role(request: Request, ndcId: int, targetUid: str):
         source = await _role_actor(db, ndcId, actor, notice_type)
         if source is None:
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
-        target = await _role_target(db, ndcId, targetUid)
+        target = await _role_target(db, ndcId, targetUid, invite=True)
         if actor == targetUid or targetUid == source.get("agent") or not target:
             return Errors.InvalidRequest(timestamp() - t1, lang=request.state.lang)
         previous = target.get("role", UserRole.User)
@@ -4411,7 +4416,7 @@ async def notice_action(request: Request, noticeId: str, action: str, ndcId: int
         lock = query | {"roleReviewToken": token}
         try:
             source = await _role_actor(db, ndcId, row["operatorUid"], row["noticeType"])
-            target = await _role_target(db, ndcId, uid)
+            target = await _role_target(db, ndcId, uid, invite=True)
             if not source or not target or uid == source.get("agent"):
                 return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
             wanted = _role_for_notice(row["noticeType"])
