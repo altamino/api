@@ -153,6 +153,11 @@ async def promotions(request: Request, ndcId: int, userId: str):
             # local admin may only act on a strictly lower role
             if LOCAL_RANK.get(target_role, 0) >= LOCAL_RANK.get(actor_role, 0):
                 return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+            # global staff take community roles only through an accepted
+            # invite, and local admins can't strip them
+            account = await sensitive_table.find_one({"id": userId}, {"role": 1})
+            if account and UserRole.is_global_staff(account.get("role", 0)):
+                return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
         elif target_role in UserRole.GODS:
             # never let global staff rewrite another global-staff row
             return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
