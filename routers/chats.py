@@ -3292,18 +3292,28 @@ async def invite_to_chat(request: Request, chatId: str, ndcId: int = 0):
         connection.close()
         return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
 
-    actuallyInvite = []
-    for member in toInvite:
-        if member in chat_info["bannedUids"] and uid != chat_info["hostId"]:
-            continue
-        # don't invite a pair where either blocked the other
-        from helpers.constraint_decorator import blocked_between
+    from helpers.constraint_decorator import blocked_between
 
+    actuallyInvite = []
+    reinvited = []
+    for member in dict.fromkeys(toInvite):
+        if member in chat_info["memberList"]:
+            continue
+        # Older host invites could leave a kicked user both invited and banned.
+        banned = member in chat_info["bannedUids"]
+        if banned and uid != chat_info["hostId"]:
+            continue
+        if not banned and member in chat_info["invitedList"]:
+            continue
         if await blocked_between(connection, uid, member):
             continue
-        if member in chat_info["invitedList"] or member in chat_info["memberList"]:
-            continue
         actuallyInvite.append(member)
+        if banned:
+            reinvited.append(member)
+
+    if not actuallyInvite:
+        connection.close()
+        return Base.Answer(spent_time=timestamp() - t1)
 
     users = connection.get(f"x{ndcId}", "Users")
     g_users = connection.get(table="Users")
@@ -3342,11 +3352,18 @@ async def invite_to_chat(request: Request, chatId: str, ndcId: int = 0):
         row2, triggerUserId=uid, extensions=row2.get("extensions"), ndcId=ndcId
     )
 
-    await chat.update_one(
-        {"id": chatId}, {"$push": {"invitedList": {"$each": actuallyInvite}}}
-    )
+    query = {"id": chatId}
+    update = {"$addToSet": {"invitedList": {"$each": actuallyInvite}}}
+    if reinvited:
+        # Only the current host can lift a kick, in the same write as the invite.
+        query["hostId"] = uid
+        update["$pull"] = {"bannedUids": {"$in": reinvited}}
 
+    result = await chat.update_one(query, update)
     connection.close()
+    if not result.matched_count:
+        return Errors.NotEnoughRights(timestamp() - t1, lang=request.state.lang)
+
     asyncio.get_event_loop().create_task(
         send_admin_ws(
             {
