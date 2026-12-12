@@ -6,7 +6,6 @@ import logging
 import os
 import time
 import unicodedata
-from collections import Counter
 
 import yaml
 
@@ -21,6 +20,9 @@ _RELOAD_INTERVAL = 30.0
 # unicode general categories
 _COMBINING = frozenset({"Mn", "Mc", "Me"})
 _INVISIBLE = frozenset({"Cf", "Cc", "Cs", "Co", "Cn"})
+# crash check leaves out Cn/Co: emoji newer than this Python's Unicode data
+# are Cn, and private-use glyphs (the Apple logo) render as visible symbols
+_CRASH_INVISIBLE = frozenset({"Cf", "Cc", "Cs"})
 
 # joiners/variation selectors are legit in emoji, so count them separately
 _EMOJI_JOINERS = frozenset({"\u200c", "\u200d", "\ufe0e", "\ufe0f"})
@@ -118,10 +120,10 @@ _UNICODE_DOTS = ("\u3002", "\uff61", "\u2024", "\u2025", "\u2026")
 _URL_EXTRA = set(".-_/:@?=&#%+~")
 
 # crash-text thresholds (module constants, easy to tune)
-CRASH_MAX_STACK = 5
+CRASH_MAX_STACK = 6
 CRASH_MIN_JUNK = 40
 CRASH_MAX_REPEAT = 10
-CRASH_MIN_DISTINCT_MARKS = 12
+CRASH_MAX_INVISIBLE_RUN = 32
 
 
 # link detection
@@ -469,7 +471,12 @@ def find_unsafe_link(text: str) -> str | None:
 
 
 def looks_like_crash_text(text: str) -> bool:
-    """Heuristically detect text that is meant to break rendering."""
+    """Heuristically detect text that is meant to break rendering.
+
+    Only mark stacking, mark density and long invisible runs count: real
+    scripts and decorated text repeat the same mark on most letters, and
+    blogs use zero-width spaces as spacing.
+    """
     if not isinstance(text, str) or not text:
         return False
 
@@ -483,15 +490,16 @@ def looks_like_crash_text(text: str) -> bool:
 
     base = 0
     marks = 0
-    invisible = 0
     joiners = 0
     max_stack = 0
     stack = 0
-    frequency: Counter[str] = Counter()
+    max_invisible_run = 0
+    invisible_run = 0
 
     for ch in text:
         if ch.isspace():
             stack = 0
+            invisible_run = 0
             continue
 
         category = unicodedata.category(ch)
@@ -500,51 +508,29 @@ def looks_like_crash_text(text: str) -> bool:
             marks += 1
             stack += 1
             max_stack = max(max_stack, stack)
-            frequency[ch] += 1
-        elif category in _INVISIBLE:
+            invisible_run = 0
+        elif category in _CRASH_INVISIBLE:
             if ch in _EMOJI_JOINERS:
                 joiners += 1
             else:
-                invisible += 1
-                frequency[ch] += 1
-            if ch not in _EMOJI_JOINERS:
                 stack = 0
+                invisible_run += 1
+                max_invisible_run = max(max_invisible_run, invisible_run)
         else:
             base += 1
             stack = 0
-
-    junk = marks + invisible
-    if junk == 0 and joiners == 0:
-        return False
+            invisible_run = 0
 
     # a single base character carrying a tower of diacritics
     if max_stack >= CRASH_MAX_STACK:
         return True
 
-    # same invisible mark repeated, even with spaces
-    if frequency and max(frequency.values()) >= CRASH_MAX_REPEAT:
+    # a long unbroken run of format/control characters
+    if max_invisible_run >= CRASH_MAX_INVISIBLE_RUN:
         return True
 
-    # mostly combining/format characters
-    if junk >= CRASH_MIN_JUNK and junk >= 3 * max(base, 1):
-        return True
-
-    # no visible characters at all
-    if base == 0:
-        return True
-
-    # a wide assortment of marks stacked together is the classic zalgo look
-    distinct_marks = sum(
-        1 for ch in frequency if unicodedata.category(ch) in _COMBINING
-    )
-    if (
-        distinct_marks >= CRASH_MIN_DISTINCT_MARKS
-        and marks >= 2 * CRASH_MIN_DISTINCT_MARKS
-    ):
-        return True
-
-    # extreme average stacking even if it never forms one huge run
-    if marks >= CRASH_MIN_JUNK and marks >= 4 * base:
+    # far more combining marks than letters to carry them
+    if marks >= CRASH_MIN_JUNK and marks >= 4 * max(base, 1):
         return True
 
     # invisible joiner spam; emoji sequences keep visible symbols
